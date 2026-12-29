@@ -1,0 +1,18 @@
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+
+#[total]
+fn compact_size_u16(value: u16) -> [u8; 3]
+    requires { 253 ≤ value }
+    ensures { result ≡ 253 ∷ little_endian 2 value }
+{
+    let [lo, hi] = value.to_le_bytes();
+    [253, lo, hi]
+}
+
+#[unconfined]
+fn main() -> u8 {
+    match std::io::write_all(1, &compact_size_u16(253)) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
