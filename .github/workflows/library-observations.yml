@@ -1,0 +1,115 @@
+name: Library observations
+
+on:
+  push:
+    branches: ["agent/M0.T03"]
+    paths: [".github/workflows/library-observations.yml", "tests/audit/**"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  BAZEL_SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
+  RATTLE_URL: https://github.com/oh-meh/rattle-unofficial-build/releases/download/3237c14-1/rattle-3237c14-x86_64-linux.tar.gz
+  RATTLE_DOWNLOAD_SHA256: 4d1c2af7b9edb14b70ed5a2db8db6e2b75b8c9723425e0686201b0b14277f7ad
+  RATTLE_BIN_SHA256: f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0
+  RATTLE_UPSTREAM_SHA: 3237c1496bb7566637d2bacf51c67d8c984d4e56
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  observe:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - repo: jiayaoqijia/bip32-rattle
+            rev: 6f42ccc687bfd6dc04d0e0083a61c1f37378b8ea
+          - repo: jiayaoqijia/bip39-rattle
+            rev: c2beb3a0ed99b4ea9005d8f285f810a87c04248d
+          - repo: jiayaoqijia/bech32-rattle
+            rev: 72a28e3c3d0f22e0ecf99ec692a848d08d8446ff
+          - repo: jiayaoqijia/bs58-rattle
+            rev: 0d062e51cac48c3aa7c715f6b856bf10e7f70557
+          - repo: jiayaoqijia/k256-rattle
+            rev: ee9b8ccbfd0856b18cc72f90080d3d16c2915864
+          - repo: PraxisGrove/rattle-secp256k1
+            rev: a978e397b9c3403335efe05054c71afa126121e7
+          - repo: borovikovd/rattle-strict-der
+            rev: cb76077ffc0a92b5efdfa2eaddbdd229b6e79f1d
+          - repo: jiayaoqijia/sha2-rattle
+            rev: e30a26669caa516c92889c4d80cb4bae61eb1580
+          - repo: jiayaoqijia/ripemd-rattle
+            rev: 4527abeec05a32c1e36158e20ae25006d27b0815
+    name: ${{ matrix.repo }}
+    steps:
+      - name: Refuse to run unless this repository is public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          visibility=$(gh api "repos/$GITHUB_REPOSITORY" --jq .visibility)
+          echo "visibility: $visibility"
+          [ "$visibility" = public ] || { echo "::error::Repository is not public; stopping so no paid minutes are used."; exit 1; }
+
+      - name: Check runner
+        run: |
+          [ "$(uname -m)" = x86_64 ] || { echo "::error::x86-64 is required"; exit 1; }
+          grep -qw avx2 /proc/cpuinfo || { echo "::error::This runner's CPU has no AVX2, which Rattle requires. Re-run the job."; exit 1; }
+          echo "avx2: present"
+
+      - name: Fetch the audit inputs
+        run: |
+          git init -q
+          git fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+
+      - name: Install Bazel
+        run: |
+          version=$(cat .bazelversion)
+          bazel="$RUNNER_TEMP/bin/bazel"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 --retry-all-errors -o "$bazel" \
+            "https://releases.bazel.build/$version/release/bazel-$version-linux-x86_64"
+          echo "$BAZEL_SHA256  $bazel" | sha256sum --strict -c -
+          chmod +x "$bazel"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Download and verify Rattle
+        run: |
+          mkdir -p ~/rattle-cache
+          download=~/rattle-cache/download
+          if [ ! -f "$download" ]; then
+            curl -fsSL --retry 3 --retry-all-errors -o "$download" "$RATTLE_URL"
+          fi
+          echo "$RATTLE_DOWNLOAD_SHA256  $download" | sha256sum --strict -c -
+
+          upstream="$RUNNER_TEMP/upstream"
+          git init -q "$upstream"
+          git -C "$upstream" fetch -q --depth 1 https://github.com/anthropics/rattle "$RATTLE_UPSTREAM_SHA"
+          git -C "$upstream" checkout -q --detach FETCH_HEAD
+          [ "$(git -C "$upstream" rev-parse HEAD)" = "$RATTLE_UPSTREAM_SHA" ]
+
+          case "$RATTLE_URL" in
+            *.tar.gz)
+              mkdir "$RUNNER_TEMP/toolchain"
+              tar -xzf "$download" -C "$RUNNER_TEMP/toolchain" --no-same-owner
+              binary="$RUNNER_TEMP/toolchain/rattle/bin/rattle"
+              ;;
+            *) binary=$download ;;
+          esac
+          echo "$RATTLE_BIN_SHA256  $binary" | sha256sum --strict -c -
+          install -D -m 755 "$binary" "$upstream/rattle/build/rattle"
+          echo "RATTLE_UPSTREAM=$upstream" >> "$GITHUB_ENV"
+
+      - name: Prove the candidate and exercise public vectors
+        env:
+          CANDIDATE: ${{ matrix.repo }}
+          REVISION: ${{ matrix.rev }}
+        run: bash tests/audit/observe.sh
