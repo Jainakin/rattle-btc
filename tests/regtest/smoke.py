@@ -56,4 +56,25 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    import select
+    from unittest.mock import patch
+
+    launch = subprocess.Popen
+    with socket.socket() as other:
+        def collide(args, *pos, **kwargs):
+            if args[0] == "bitcoind" and other.getsockname()[1] == 0:
+                port = int(next(a.split("=")[1] for a in args if a.startswith("-rpcport=")))
+                other.bind(("127.0.0.1", port))
+                other.listen()
+                print(f"Occupied the selected RPC port {port} before bitcoind launch", flush=True)
+            return launch(args, *pos, **kwargs)
+
+        with patch("subprocess.Popen", collide):
+            try:
+                main()
+            finally:
+                if select.select([other], [], [], 0)[0]:
+                    raise RuntimeError("CLI connected to the competing listener")
+        if other.getsockname()[1] == 0:
+            raise RuntimeError("Missing competing listener")
+        print("No connection reached the competing listener")
