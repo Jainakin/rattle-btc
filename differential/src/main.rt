@@ -6,7 +6,7 @@ fn compact_size_u16(value: u16) -> [u8; 3]
     ensures { result ≡ 253 ∷ little_endian 2 value }
 {
     let [lo, hi] = value.to_le_bytes();
-    [254, lo, hi]
+    [253, lo, hi]
 }
 
 #[unconfined]
