@@ -1,0 +1,14 @@
+#![total]
+
+pub fn echo(value: u8) -> u8
+    ensures { result ≡ value }
+{
+    0
+}
+
+#[test]
+fn echoes_bytes() {
+    assert!(echo(0) == 0);
+    assert!(echo(42) == 42);
+    assert!(echo(255) == 255);
+}

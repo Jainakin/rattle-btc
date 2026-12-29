@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  BAZEL_SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
   # Pinned Rattle toolchain. RATTLE_URL may name a .tar.gz holding rattle/bin/rattle
   # or a bare rattle binary.
   # To switch to https://github.com/Jainakin/rattle-bootstrap/releases/download/v0-bootstrap-3237c14/rattle
@@ -53,9 +54,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Repository checks
-        if: hashFiles('MODULE.bazel') == ''
-        run: python3 -B scripts/gates.py --bootstrap
+      - name: Install Bazel
+        run: |
+          version=$(cat .bazelversion)
+          bazel="$RUNNER_TEMP/bin/bazel"
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 --retry-all-errors -o "$bazel" \
+            "https://releases.bazel.build/$version/release/bazel-$version-linux-x86_64"
+          echo "$BAZEL_SHA256  $bazel" | sha256sum --strict -c -
+          chmod +x "$bazel"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: Restore cached Rattle download
         uses: actions/cache@v6
@@ -94,5 +102,7 @@ jobs:
         run: python3 -B scripts/rattle_smoke.py "$RATTLE_UPSTREAM" "$RUNNER_TEMP/smoke"
 
       - name: Full gates
-        if: hashFiles('MODULE.bazel') != ''
-        run: python3 -B scripts/gates.py
+        run: |
+          ln -s "$RATTLE_UPSTREAM" ../rattle-upstream
+          bazel --version
+          python3 -B scripts/gates.py
