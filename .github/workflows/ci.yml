@@ -124,9 +124,3 @@ jobs:
           ln -s "$RATTLE_UPSTREAM" ../rattle-upstream
           bazel --version
           python3 -B scripts/gates.py
-
-      - name: Capture the initial Bazel lockfile
-        if: always() && hashFiles('MODULE.bazel.lock') != ''
-        run: |
-          sha256sum MODULE.bazel.lock
-          cat MODULE.bazel.lock
