@@ -12,10 +12,6 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# M0 adds the actual differential and Bitcoin Core commands here once those harnesses exist.
-# Each entry is an argument list executed from the repository root.
-INTEGRATION_COMMANDS = []
-
 REQUIRED = [
     "AGENTS.md", "PLAN.md", ".codex/config.toml", ".codex/agents/verifier.toml",
     ".agents/skills/verification-checklist/SKILL.md", "tasks/TEMPLATE.md",
@@ -119,20 +115,13 @@ def main():
 
     proof_checks(tracked)
     commands = [
+        [sys.executable, "-B", "tests/regtest/smoke.py"],
         ["bazel", "build", "//..."],
         ["bazel", "test", "//..."],
+        ["cargo", "test", "--locked", "--manifest-path", "differential/Cargo.toml"],
     ]
-    if (ROOT / "differential/Cargo.toml").is_file():
-        commands.append(["cargo", "test", "--locked", "--manifest-path", "differential/Cargo.toml"])
-    commands.extend(INTEGRATION_COMMANDS)
-
     env = dict(os.environ, CARGO_INCREMENTAL="0", PYTHONDONTWRITEBYTECODE="1")
-    seen = set()
     for command in commands:
-        key = tuple(command)
-        if key in seen:
-            continue
-        seen.add(key)
         print("+ " + " ".join(command), flush=True)
         p = subprocess.run(command, cwd=ROOT, env=env)
         if p.returncode:
