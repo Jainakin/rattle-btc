@@ -2,5 +2,6 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 
 rattle_binary(
     name = "compact_size",
+    visibility = ["//visibility:private"],
     deps = ["@rattle//library/std"],
 )
