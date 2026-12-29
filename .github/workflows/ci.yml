@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  CARGO_INCREMENTAL: "0"
   BITCOIN_CORE_VERSION: "32.2"
   BITCOIN_CORE_SHA256: e0e6c28d2e692fc1ba9f8c2878bf34af58fbbef675c6b5f5eec144ff6b3a1294
   BAZEL_SHA256: 7f775b54bbec487efaf0f49ccda1d2ed02cd34f582edfdd6aeeec76e39ef585c
@@ -51,10 +52,15 @@ jobs:
           grep -qw avx2 /proc/cpuinfo || { echo "::error::This runner's CPU has no AVX2, which Rattle requires. Re-run the job."; exit 1; }
           echo "avx2: present"
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify the Rust oracle toolchain
+        run: |
+          rustc -Vv | grep -Fx 'commit-hash: 20ddd01716a87c0fcf06ae4752d85a4abc15bcdf'
+          cargo -Vv | grep -Fx 'commit-hash: 3acc79c0c841844675bc53a605922dbfc441e750'
 
       - name: Install Bazel
         run: |
@@ -78,9 +84,9 @@ jobs:
             --no-same-owner "$release/bin/bitcoind" "$release/bin/bitcoin-cli"
 
       - name: Restore cached Rattle download
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: ~/rattle-cache
+          path: ~/rattle-cache/download
           key: rattle-${{ env.RATTLE_DOWNLOAD_SHA256 }}
 
       - name: Download and verify Rattle

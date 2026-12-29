@@ -4,6 +4,8 @@ use bitcoin_consensus_encoding::{
     check_encoder, decode_from_slice_with_decoder, CompactSizeDecoder, CompactSizeEncoder,
 };
 
+const CORE_253: &[u8; 3] = include_bytes!("../../vectors/compact-size/253.bin");
+
 #[test]
 fn first_three_byte_value_matches_core_and_rust_bitcoin() {
     let output = Command::new("../bazel-bin/differential/compact_size")
@@ -15,7 +17,7 @@ fn first_three_byte_value_matches_core_and_rust_bitcoin() {
         output.status
     );
 
-    assert_eq!(output.stdout, [0xfd, 0xfd, 0x00]);
+    assert_eq!(output.stdout.as_slice(), CORE_253);
     check_encoder(&mut CompactSizeEncoder::new(253), &output.stdout);
     assert_eq!(
         decode_from_slice_with_decoder::<CompactSizeDecoder>(&output.stdout).unwrap(),
@@ -26,9 +28,14 @@ fn first_three_byte_value_matches_core_and_rust_bitcoin() {
 #[test]
 fn adjacent_value_and_malformed_encodings() {
     let decode = decode_from_slice_with_decoder::<CompactSizeDecoder>;
-    check_encoder(&mut CompactSizeEncoder::new(252), &[0xfc]);
-    assert_eq!(decode(&[0xfc]).unwrap(), 252);
-    assert!(decode(&[0xfd, 0xfc, 0]).is_err());
-    assert!(decode(&[0xfd, 0xfd]).is_err());
-    assert!(decode(&[0xfd, 0xfd, 0, 0]).is_err());
+    let canonical = include_bytes!("../../vectors/compact-size/252.bin");
+    let noncanonical = include_bytes!("../../vectors/compact-size/noncanonical-252.bin");
+    check_encoder(&mut CompactSizeEncoder::new(252), canonical);
+    assert_eq!(decode(canonical).unwrap(), 252);
+    assert!(decode(noncanonical).is_err());
+
+    let mut trailing = CORE_253.to_vec();
+    trailing.push(0);
+    assert!(decode(&CORE_253[..2]).is_err());
+    assert!(decode(&trailing).is_err());
 }

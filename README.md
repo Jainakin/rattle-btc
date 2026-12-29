@@ -6,6 +6,28 @@ interoperability. Rattle is an unaudited research preview.
 
 See [PLAN.md](PLAN.md) for milestones and [AGENTS.md](AGENTS.md) for the workflow.
 
+## Crate boundaries
+
+The six library roots declare `#![total]` and expose no functions yet.
+Bazel enforces the dependency graph. Implementation starts after
+checkpoint 1. The [MIT proposal](docs/library-audit.md) awaits approval.
+
+| Package and target | Owns | Direct workspace dependencies |
+|---|---|---|
+| [rattle-bitcoin](crates/rattle-bitcoin/BUILD.bazel) · `rattle_bitcoin` | Consensus types, keys, transactions and blocks | None |
+| [rattle-psbt](crates/rattle-psbt/BUILD.bazel) · `rattle_psbt` | PSBT maps and signing roles | Bitcoin |
+| [rattle-coinselect](crates/rattle-coinselect/BUILD.bazel) · `rattle_coinselect` | Input selection, fee and change policy | Bitcoin |
+| [rattle-miniscript](crates/rattle-miniscript/BUILD.bazel) · `rattle_miniscript` | Policies, satisfaction and descriptors | Bitcoin |
+| [rattle-chain](crates/rattle-chain/BUILD.bazel) · `rattle_chain` | Chain state, transaction graph and UTXOs | Bitcoin |
+| [rattle-bdk](crates/rattle-bdk/BUILD.bazel) · `rattle_bdk` | Wallet, sync and persistence | All five above |
+
+Each library target sets its own visibility because
+[Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
+Only BDK can import the middle four from another package. BDK itself is
+private. The generated public source file groups do not provide library
+targets. The smoke library and differential binary stay in their own
+packages. Rust and Core run as separate processes outside the proofs.
+
 ## Pinned toolchain
 
 - [Rattle and AnTT](https://github.com/anthropics/rattle/tree/3237c1496bb7566637d2bacf51c67d8c984d4e56)
@@ -13,15 +35,26 @@ See [PLAN.md](PLAN.md) for milestones and [AGENTS.md](AGENTS.md) for the workflo
   links AnTT. The checkout supplies the matching logic libraries and x86 model.
 - [Bazel 9.3.1](https://github.com/bazelbuild/bazel/commit/fee2bf2d1c14bc2096068a4d46f1842472092044)
   matches the upstream [Bazel version](.bazelversion).
+  [MODULE.bazel.lock](MODULE.bazel.lock) records the registry file hashes
+  and extension results used by the Linux build. [Bazel](.bazelrc) rejects
+  resolution that requires a lockfile update. The local Rattle checkout
+  is pinned separately by CI.
 - [CI](.github/workflows/ci.yml) checks the SHA-256 digest of the Bazel binary,
   the Rattle archive and the extracted compiler. It installs the compiler at
   `$RATTLE_UPSTREAM/rattle/build/rattle`. A sibling link named `rattle-upstream`
   lets [MODULE.bazel](MODULE.bazel) resolve that checkout outside the workspace.
+- [Rust 1.100.1](rust-toolchain.toml) selects the host tools for the oracle.
+  CI checks the Rust and Cargo source commits. The [CI pin review](tasks/M0.T04.md#evidence-and-pin-review)
+  covers these tools and the two actions. The hosted runner image, rustup
+  and system tools remain trusted inputs.
+- Only the compiler download is cached across jobs. CI checks the same
+  archive and binary digests on hits and misses. Every job rebuilds proofs.
 
 ## Verification
 
 Run `just ci` on a task branch to push the commit and wait for GitHub Actions.
-Rattle runs on a public Ubuntu 24.04 x86-64 runner with AVX2.
+Rattle runs on a public Ubuntu 24.04 x86-64 runner with AVX2. CI has
+read-only repository access and publishes no packages.
 
 1. [The compiler check](scripts/rattle_smoke.py) proves and runs a program that
    exits with zero. It changes the promised exit status to one in a temporary copy
@@ -34,9 +67,10 @@ Rattle runs on a public Ubuntu 24.04 x86-64 runner with AVX2.
    byte. `//smoke/byte:byte_test` checks 0, 42 and 255.
 4. [The Rust test](differential/tests/compact_size.rs) runs the proved
    [Rattle binary](differential/src/main.rt) and checks its stdout against
-   rust-bitcoin and [Core's encoding of 253](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/serialize_tests.cpp#L223-L226),
-   `fd fd 00`. Cargo uses the [locked revisions](differential/Cargo.lock)
-   with incremental compilation off.
+   rust-bitcoin and [Core's encoding of 253](vectors/README.md), `fd fd 00`.
+   The Rust oracle also checks 252 and three rejection cases. Cargo uses
+   the [locked revisions](differential/Cargo.lock) with incremental
+   compilation off.
 
 AnTT proves the three-byte CompactSize encoding for 253 through 65535. The
 process comparison tests one value. See the [dependency review](tasks/M0.T02.md#dependency-review)
