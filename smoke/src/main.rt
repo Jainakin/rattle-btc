@@ -1,0 +1,9 @@
+//! Toolchain smoke test: Rattle proves this contract and builds a program that exits 0.
+
+#![total]
+
+fn main() -> u8
+    ensures { result ≡ 0 }
+{
+    0
+}

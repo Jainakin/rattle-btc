@@ -1,0 +1,18 @@
+# Project config for Codex (loaded only when the project is trusted).
+model = "gpt-6.3-astra"
+model_reasoning_effort = "ultra"
+sandbox_mode = "workspace-write"
+approval_policy = "never"
+project_doc_max_bytes = 131072
+
+[sandbox_workspace_write]
+network_access = true
+
+[agents]
+max_concurrent_threads_per_session = 4
+default_subagent_model = "gpt-6.3-astra"
+default_subagent_reasoning_effort = "ultra"
+
+[agents.verifier]
+description = "Read-only verifier. Reviews the diff, tests and AnTT proofs and returns verdict JSON."
+config_file = "agents/verifier.toml"

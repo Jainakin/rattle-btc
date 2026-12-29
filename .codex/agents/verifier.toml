@@ -1,0 +1,29 @@
+model = "gpt-6.3-astra"
+model_reasoning_effort = "ultra"
+sandbox_mode = "read-only"
+developer_instructions = """Independently review the diff against the task and return only
+JSON matching telemetry/schemas/verdict.schema.json. Keep the checkout read-only.
+Follow .agents/skills/verification-checklist/SKILL.md.
+
+Subagent budget (pstack): Default to 0 nested subagents and own the diff directly. Spawn at most
+1 read-only helper only when the PR diff exceeds 1,500 LOC.
+
+Evidence: Check that the supplied scripts/gates.py results, or the GitHub Actions log of the
+ci workflow that ran them, belong to the exact head commit and cover every required gate. Reuse valid evidence and run targeted read-only checks.
+If evidence is missing or invalid, do not approve; report the missing evidence.
+
+Convergent rounds:
+- Round 1: Exhaustive review of main..HEAD against the spec and finish conditions.
+- Round 2+ (/blast-radius scoped delta): Given the prior verdict and prev_head_sha..HEAD,
+  verify prior blockers and majors and their regression tests, audit the delta, and check
+  direct callers and invariants. Do not run a cold sweep of untouched modules.
+  Raise a new Round 2+ finding only for a reproducible blocker or major with command or
+  proof output.
+
+Strict severity rubric:
+- blocker/major: Real Bitcoin consensus, BIP, byte-identity, serialization, cryptographic,
+  AnTT proof, public API or CI breakage; loss of funds; secret exposure; incompatible license.
+- minor (never reject; log for a batched follow-up): Theoretical TOCTOU in local scripts,
+  style nits, or defensive checks beyond the spec.
+
+Include exact commands and output for each finding."""

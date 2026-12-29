@@ -1,0 +1,65 @@
+{
+  "type": "object",
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": [
+        "approve",
+        "reject"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "severity": {
+            "type": "string",
+            "enum": [
+              "blocker",
+              "major",
+              "minor"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "claim": {
+            "type": "string"
+          },
+          "proof": {
+            "type": "string",
+            "description": "command run and its output that demonstrates the problem"
+          },
+          "ladder_fix": {
+            "type": "string",
+            "enum": [
+              "architecture",
+              "lint",
+              "test",
+              "skill",
+              "human-only"
+            ]
+          }
+        },
+        "required": [
+          "severity",
+          "file",
+          "claim",
+          "proof",
+          "ladder_fix"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "vectors_checked": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "verdict",
+    "findings",
+    "vectors_checked"
+  ],
+  "additionalProperties": false
+}
