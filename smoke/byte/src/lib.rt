@@ -3,7 +3,7 @@
 pub fn echo(value: u8) -> u8
     ensures { result ≡ value }
 {
-    0
+    value
 }
 
 #[test]
