@@ -642,7 +642,8 @@ The 13 `workflow` rows cover intermediate and final PSBTs. The ten
 only check parsing and serialization.
 
 [The Rust tests](../differential/tests/psbt.rs) use rust-bitcoin's
-[CompactSize codecs][psbt-compact] for lengths and integers.
+[CompactSize codecs][psbt-compact] as a numeric oracle only. The Rust
+test reads the map framing independently.
 [BIP174][psbt-keys] defines key types and proprietary subtypes as
 minimally encoded integers. Both versions test `33554432`, `33554433`
 and `u64::MAX` in every map scope. The 33,554,432-byte length limit

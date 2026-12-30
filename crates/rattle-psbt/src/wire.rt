@@ -144,6 +144,9 @@ impl Psbt {
     pub fn version(&self) -> Option<u32>
         ensures { elim result [ Some n ↦ (n ≡ 0) ⊎ (n ≡ 2) | None ↦ ⊤ ] }
     {
+        if !unique(self.global.pairs.as_slice()) {
+            return None;
+        }
         Some(layout(&self.global)?.0)
     }
 
@@ -173,7 +176,8 @@ impl Psbt {
             ]
         }
     {
-        if !valid_maps(self.inputs.as_slice(), version, true)
+        if !unique(self.global.pairs.as_slice())
+            || !valid_maps(self.inputs.as_slice(), version, true)
             || !valid_maps(self.outputs.as_slice(), version, false)
         {
             return None;
