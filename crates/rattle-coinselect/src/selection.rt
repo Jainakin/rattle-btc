@@ -97,7 +97,7 @@ pub fn branch_and_bound(
     let minimum_fee = params.fee_rate.fee(weight)?;
     let fee = total.checked_sub(pay)?;
     let excess = fee.checked_sub(minimum_fee)?;
-    if excess.to_sat() > cost.to_sat().checked_add(1)? { return None; }
+    if excess.to_sat() > cost.to_sat() { return None; }
     let selection = Selection { indices, total, weight, fee, minimum_fee, cost_of_change: cost };
     Some(SearchResult { selection: Some(selection), visited, complete })
 }
