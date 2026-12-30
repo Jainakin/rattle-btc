@@ -6,6 +6,7 @@ use Rattle.rattle_bitcoin.crate.given {𝓁} as given
 from Rattle.rattle_bitcoin.specs.Merkle use Row, pairs
 from RattleOwnership.References use RefValue
 from native.List use length
+from std.Bool use Bool
 from std.List use []
 from std.Path use ◌≡◌
 
@@ -13,17 +14,21 @@ abbrev pub merkle-reduce : given.merkle-reduce-given
 merkle-reduce = record {
     loop-rest = λ now.
         (2 * length now.parents + length now.rest.now ≡ length now.args.nodes.now)
-        × (pairs now.rest.now now.parents ≡ pairs now.args.nodes.now []);
+        × (pairs now.reject_equal now.rest.now now.parents
+            ≡ pairs now.reject_equal now.args.nodes.now []);
     loop-rest-measure = λ now. length now.rest;
 }
 
-abbrev pub merkle-ascend-size : RefValue Row → ℕ
-merkle-ascend-size nodes = length nodes.now
+abbrev pub merkle-ascend-size : RefValue Row → Bool → ℕ
+merkle-ascend-size nodes _ = length nodes.now
 
 abbrev pub merkle-ascend : (ghosts : _) → given.merkle-ascend-given ghosts
 merkle-ascend ghosts = record {
-    ascend-ghosts = record { levels = ghosts.levels - 1 };
+    ascend-ghosts = λ _. record { levels = ghosts.levels - 1 };
 }
 
 abbrev pub merkle-merkle_root-ascend-ghosts : given.merkle-merkle_root-ascend-ghosts-given
 merkle-merkle_root-ascend-ghosts args = record { levels = length args.leaves.now }
+
+abbrev pub merkle-witness_tree-ascend-ghosts : given.merkle-witness_tree-ascend-ghosts-given
+merkle-witness_tree-ascend-ghosts args = record { levels = length args.leaves.now }

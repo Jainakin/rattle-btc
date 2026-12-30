@@ -1,0 +1,141 @@
+use crate::{BlockHash, Network, Target, decode_u32, encode_u32, sha256d};
+
+ghost { from Rattle.core.specs.Sequences.Slice use Gets };
+ghost { use Rattle.rattle_bitcoin.specs.Header as wire };
+
+/// The 80-byte Bitcoin header. Both hashes use internal byte order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BlockHeader {
+    /// All 32 version bits, including the sign bit of Core's nVersion.
+    pub version: u32,
+    pub previous_block_hash: BlockHash,
+    pub merkle_root: [u8; 32],
+    pub time: u32,
+    /// The compact target as encoded by the miner.
+    pub bits: u32,
+    pub nonce: u32,
+}
+
+impl BlockHeader {
+    pub fn encode(self) -> [u8; 80]
+        ensures bytes { result ≡ wire.encode self }
+        ensures round_trip { wire.decode result ≡ Some self }
+    {
+        let mut bytes = [0; 80];
+        let (version, rest) = bytes.as_mut_slice().split_at_mut(4);
+        version.copy_from_slice(&encode_u32(self.version));
+        let (previous, rest) = rest.split_at_mut(32);
+        previous.copy_from_slice(&self.previous_block_hash.to_internal());
+        let (root, rest) = rest.split_at_mut(32);
+        root.copy_from_slice(&self.merkle_root);
+        let (time, rest) = rest.split_at_mut(4);
+        time.copy_from_slice(&encode_u32(self.time));
+        let (bits, nonce) = rest.split_at_mut(4);
+        bits.copy_from_slice(&encode_u32(self.bits));
+        nonce.copy_from_slice(&encode_u32(self.nonce));
+        bytes
+    }
+
+    /// Accept exactly one header. Target validity is checked by check_pow.
+    pub fn decode(bytes: &[u8]) -> Option<Self>
+        ensures exact { result ≡ wire.decode bytes.now }
+        ensures canonical {
+            Gets (length bytes.now ≡ 80) (λ header. bytes.now ≡ wire.encode header) result
+        }
+    {
+        let (version, rest) = bytes.split_first_chunk::<4>()?;
+        let (previous, rest) = rest.split_first_chunk::<32>()?;
+        let (root, rest) = rest.split_first_chunk::<32>()?;
+        let (time, rest) = rest.split_first_chunk::<4>()?;
+        let (bits, nonce) = rest.split_first_chunk::<4>()?;
+        Some(Self {
+            version: u32::from_le_bytes(*version),
+            previous_block_hash: BlockHash::from_internal(*previous),
+            merkle_root: *root,
+            time: u32::from_le_bytes(*time),
+            bits: u32::from_le_bytes(*bits),
+            nonce: decode_u32(nonce)?,
+        })
+    }
+
+    pub fn block_hash(self) -> BlockHash
+        ensures { result.bytes ≡ wire.hash self }
+    {
+        BlockHash::from_internal(sha256d(&self.encode()))
+    }
+
+    /// Check the claimed target against the network limit and header hash.
+    /// The caller must verify the expected difficulty for this height.
+    pub fn check_pow(self, network: Network) -> bool
+        ensures { result ≡ wire.check_pow self network }
+    {
+        let Some(target) = Target::from_compact(self.bits, network) else { return false; };
+        target.meets(self.block_hash())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BlockHeader;
+    use crate::{BlockHash, Network};
+
+    #[test]
+    fn mainnet_genesis_header() -> u8 {
+        // The SHA-256d case in vectors/hashes/digests.csv.
+        let bytes = [
+            1, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0x3b, 0xa3, 0xed, 0xfd, 0x7a, 0x7b, 0x12, 0xb2,
+            0x7a, 0xc7, 0x2c, 0x3e, 0x67, 0x76, 0x8f, 0x61,
+            0x7f, 0xc8, 0x1b, 0xc3, 0x88, 0x8a, 0x51, 0x32,
+            0x3a, 0x9f, 0xb8, 0xaa, 0x4b, 0x1e, 0x5e, 0x4a,
+            0x29, 0xab, 0x5f, 0x49, 0xff, 0xff, 0, 0x1d, 0x1d, 0xac, 0x2b, 0x7c,
+        ];
+        let digest = [
+            0x6f, 0xe2, 0x8c, 0x0a, 0xb6, 0xf1, 0xb3, 0x72,
+            0xc1, 0xa6, 0xa2, 0x46, 0xae, 0x63, 0xf7, 0x4f,
+            0x93, 0x1e, 0x83, 0x65, 0xe1, 0x5a, 0x08, 0x9c,
+            0x68, 0xd6, 0x19, 0, 0, 0, 0, 0,
+        ];
+        let Some(mut header) = BlockHeader::decode(&bytes) else { return 1; };
+        if header.version != 1 || header.previous_block_hash != BlockHash::from_internal([0; 32])
+            || header.merkle_root.as_slice() != &bytes[36..68]
+            || header.time != 1231006505 || header.bits != 0x1d00ffff || header.nonce != 2083236893
+        {
+            return 2;
+        }
+        if header.encode() != bytes || header.block_hash().to_internal() != digest {
+            return 3;
+        }
+        if !header.check_pow(Network::Mainnet) {
+            return 4;
+        }
+        header.nonce = 0;
+        if header.check_pow(Network::Mainnet) {
+            return 5;
+        }
+        0
+    }
+
+    #[test]
+    fn exact_header_size_is_independent_of_target_validity() -> u8 {
+        if BlockHeader::decode(&[]).is_some() || BlockHeader::decode(&[0; 79]).is_some()
+            || BlockHeader::decode(&[0; 81]).is_some()
+        {
+            return 1;
+        }
+        let mut bytes = [0xff; 80];
+        bytes[4] = 1;
+        let Some(header) = BlockHeader::decode(&bytes) else { return 2; };
+        if header.version != u32::MAX || header.bits != u32::MAX || header.encode() != bytes
+            || header.previous_block_hash.to_internal().as_slice() != &bytes[4..36]
+        {
+            return 3;
+        }
+        if header.check_pow(Network::Regtest) {
+            return 4;
+        }
+        0
+    }
+}

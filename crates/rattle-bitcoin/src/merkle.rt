@@ -8,13 +8,20 @@ ghost { use Rattle.rattle_bitcoin.specs.Merkle as tree };
 pub fn merkle_root(leaves: &[[u8; 32]]) -> Option<[u8; 32]>
     ensures { result ≡ tree.root leaves.now }
 {
-    ascend(leaves)
+    ascend(leaves, true)
 }
 
-fn ascend(nodes: &[[u8; 32]]) -> Option<[u8; 32]>
+// Core checks equal siblings in the txid tree before checking witnesses.
+pub(crate) fn witness_tree(leaves: &[[u8; 32]]) -> Option<[u8; 32]>
+    ensures { result ≡ tree.witness leaves.now }
+{
+    ascend(leaves, false)
+}
+
+fn ascend(nodes: &[[u8; 32]], reject_equal: bool) -> Option<[u8; 32]>
     ghost levels: { ℕ }
     requires { length nodes.now ≤ levels }
-    ensures { result ≡ tree.within (suc levels) nodes.now }
+    ensures { result ≡ tree.within reject_equal (suc levels) nodes.now }
 {
     let Some((first, rest)) = nodes.split_first() else {
         return Some([0; 32]);
@@ -22,13 +29,13 @@ fn ascend(nodes: &[[u8; 32]]) -> Option<[u8; 32]>
     if rest.is_empty() {
         return Some(*first);
     }
-    let parents = reduce(nodes)?;
-    ascend(parents.as_slice())
+    let parents = reduce(nodes, reject_equal)?;
+    ascend(parents.as_slice(), reject_equal)
 }
 
-fn reduce(nodes: &[[u8; 32]]) -> Option<Vec<[u8; 32]>>
+fn reduce(nodes: &[[u8; 32]], reject_equal: bool) -> Option<Vec<[u8; 32]>>
     requires { 1 < length nodes.now }
-    ensures hashes { result ≡ tree.pairs nodes.now [] }
+    ensures hashes { result ≡ tree.pairs reject_equal nodes.now [] }
     ensures progress { elim result [ Some row ↦ length row < length nodes.now | None ↦ ⊤ ] }
 {
     let width = nodes.len();
@@ -39,7 +46,7 @@ fn reduce(nodes: &[[u8; 32]]) -> Option<Vec<[u8; 32]>>
             parents.push(parent(*left, *left));
             return Some(parents);
         };
-        if *left == *right {
+        if reject_equal && *left == *right {
             return None;
         }
         parents.push(parent(*left, *right));

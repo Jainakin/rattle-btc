@@ -1,0 +1,50 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Traits.Cmp use Equal, is_le, list_partial_cmp, nat_cmp
+from Rattle.rattle_bitcoin.types use address-Network as Network
+from native.Bool use leb, ltb
+from native.List use drop, replicate, take
+from std.Bool use Bool, cond, true, ◌&&◌, ◌||◌
+from std.List use List, [], reverse, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Both operands have 32 little-endian bytes. Compare the highest place first.
+abbrev pub meets : Bytes → Bytes → Bool
+meets target hash =
+    is_le (list_partial_cmp (λ x y. some (nat_cmp x y)) (reverse hash) (reverse target))
+
+tie : (bytes : Bytes) → list_partial_cmp (λ x y. some (nat_cmp x y)) bytes bytes ≡ some Equal
+tie [] = refl
+tie (head ∷ rest) = grind (tie rest)
+
+pub inclusive : (target : Bytes) → meets target target ≡ true
+inclusive target = ap is_le (tie (reverse target))
+
+abbrev pub limit : Network → Bytes
+limit Network.Signet = replicate 27 0 ++ [ 0xae, 0x77, 0x03, 0, 0 ]
+limit Network.Regtest = replicate 31 0xff ++ [ 0x7f ]
+limit _ = replicate 28 0xff ++ [ 0, 0, 0, 0 ]
+
+-- The low 24 bits include a sign bit. Exponents below three discard
+-- low digits. Exponents 33 and 34 fit only with leading zero digits.
+abbrev pub valid : ℕ → ℕ → Bool
+valid size word =
+    ltb word 0x800000 && ltb 0 size && ltb 0 word
+    && (leb 2 size || leb 0x10000 word) && (leb 3 size || leb 0x100 word)
+    && leb size 34 && (leb size 33 || ltb word 0x100) && (leb size 32 || ltb word 0x10000)
+
+-- Multiply the coefficient by 256^size, divide by 256^3, and retain 32 bytes.
+abbrev pub expand : ℕ → ℕ → Bytes
+expand size word =
+    take 32 (drop 3 (replicate size 0 ++ (little_endian 3 word ++ replicate (34 - size) 0)))
+
+abbrev pub decode : ℕ → Network → Option Bytes
+decode bits network =
+    let size = bits / 0x1000000 in
+    let word = bits % 0x1000000 in
+    let bytes = expand size word in
+    cond (valid size word && meets (limit network) bytes) (some bytes) none

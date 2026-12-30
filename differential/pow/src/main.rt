@@ -1,0 +1,34 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{BlockHash, Network, Target};
+
+// One network byte, little-endian nBits, then the hash in internal order.
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (tag, rest) = request.split_first()?;
+    let network = match *tag {
+        0 => Network::Mainnet,
+        1 => Network::Testnet,
+        2 => Network::Signet,
+        3 => Network::Regtest,
+        _ => return None,
+    };
+    let (bits, hash) = rest.split_first_chunk::<4>()?;
+    let target = Target::from_compact(u32::from_le_bytes(*bits), network)?;
+    let hash = BlockHash::from_internal(*hash.as_array()?);
+    let mut output = target.to_le_bytes().to_vec();
+    output.push(if target.meets(hash) { 1 } else { 0 });
+    Some(output)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(38).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2 };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

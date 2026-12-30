@@ -1,0 +1,25 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Block {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Block use append_tx
+from native.List use length
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub block-read_transactions : given.block-read_transactions-given
+block-read_transactions = record {
+    loop-_step = λ now.
+        (length now.txs ≡ now._step) × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
+        × (10 * length now.txs + length now.rest.now ≤ length now.args.bytes.now);
+}
+
+abbrev pub block-put_transactions : given.block-put_transactions-given
+block-put_transactions = record {
+    loop-tx = λ now.
+        (length now.out ≤ 4000000)
+        × (foldl (append_tx now.args.witness) now.out now.tx-iterator
+          ≡ foldl (append_tx now.args.witness) now.args.out now.args.txs.now);
+}

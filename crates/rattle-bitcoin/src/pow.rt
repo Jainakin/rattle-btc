@@ -1,0 +1,192 @@
+//! Bitcoin Core's SetCompact and DeriveTarget for a claimed block difficulty.
+
+use core::marker::Model;
+use crate::{BlockHash, Network};
+
+ghost { use Rattle.rattle_bitcoin.specs.Pow as pow };
+
+/// A positive 256-bit target checked against a network's proof-of-work limit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Target {
+    bytes: [u8; 32],
+}
+
+impl Model for Target {
+    ghost Value = { List ℕ };
+    ghost Target = { λ bytes. bytes };
+}
+
+impl Target {
+    /// Accept equivalent compact encodings. The caller checks the expected
+    /// difficulty for this point in the chain.
+    pub fn from_compact(bits: u32, network: Network) -> Option<Self>
+        ensures exact { result ≡ pow.decode bits network }
+        ensures bounded {
+            elim result [
+              | Some bytes ↦ (length bytes ≡ 32) × (pow.meets (pow.limit network) bytes ≡ true)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let size = bits / 0x01000000;
+        let word = bits % 0x01000000;
+        if !valid(size, word) {
+            return None;
+        }
+        let bytes = expand(size as usize, word);
+        if !at_most(bytes, limit(network)) {
+            return None;
+        }
+        Some(Self { bytes })
+    }
+
+    pub fn to_le_bytes(self) -> [u8; 32]
+        ensures { result ≡ self }
+    {
+        self.bytes
+    }
+
+    /// Interpret the internal block hash as a little-endian integer. Equality passes.
+    pub fn meets(self, hash: BlockHash) -> bool
+        ensures { result ≡ pow.meets self hash.bytes }
+    {
+        at_most(hash.to_internal(), self.bytes)
+    }
+}
+
+fn at_most(mut value: [u8; 32], mut bound: [u8; 32]) -> bool
+    ensures { result ≡ pow.meets bound value }
+{
+    value.as_mut_slice().reverse();
+    bound.as_mut_slice().reverse();
+    value <= bound
+}
+
+fn valid(size: u32, word: u32) -> bool
+    ensures exact { result ≡ pow.valid size word }
+    ensures fits { result ≡ true → size ≤ 34 }
+{
+    // Reject a sign bit and any coefficient that becomes zero after truncation.
+    if word >= 0x800000 || size == 0 || word == 0
+        || (size < 2 && word < 0x10000) || (size < 3 && word < 0x100)
+    {
+        return false;
+    }
+    size <= 34 && (size <= 33 || word < 0x100) && (size <= 32 || word < 0x10000)
+}
+
+fn expand(size: usize, word: u32) -> [u8; 32]
+    requires { size ≤ 34 }
+    ensures { result ≡ pow.expand size word }
+{
+    // Three fractional bytes precede the integer. Two spare high bytes
+    // let an exponent of 34 place all three coefficient bytes in bounds.
+    let mut digits = [0; 37];
+    let coefficient = word.to_le_bytes();
+    let rest = digits.as_mut_slice().split_at_mut(size).1;
+    rest.split_at_mut(3).0.copy_from_slice(coefficient.as_slice().split_at(3).0);
+    *digits.as_slice().split_at(3).1.first_chunk::<32>().unwrap()
+}
+
+fn limit(network: Network) -> [u8; 32]
+    ensures { result ≡ pow.limit network }
+{
+    match network {
+        Network::Signet => {
+            let mut bytes = [0; 32];
+            bytes.as_mut_slice().split_at_mut(27).1.copy_from_slice(&[0xae, 0x77, 3, 0, 0]);
+            bytes
+        }
+        Network::Regtest => {
+            let mut bytes = [0xff; 32];
+            bytes.as_mut_slice().split_at_mut(31).1.copy_from_slice(&[0x7f]);
+            bytes
+        }
+        Network::Mainnet | Network::Testnet => {
+            let mut bytes = [0xff; 32];
+            bytes.as_mut_slice().split_at_mut(28).1.copy_from_slice(&[0, 0, 0, 0]);
+            bytes
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Target;
+    use crate::{BlockHash, Network};
+
+    #[test]
+    fn core_setcompact() -> u8 {
+        let Some(one) = Target::from_compact(0x01123456, Network::Mainnet) else { return 1; };
+        let Some(two) = Target::from_compact(0x02123456, Network::Mainnet) else { return 2; };
+        let Some(four) = Target::from_compact(0x04123456, Network::Mainnet) else { return 3; };
+        let mut bytes = [0; 32];
+        bytes[0] = 0x12;
+        if one.to_le_bytes() != bytes || Target::from_compact(0x01120000, Network::Mainnet) != Some(one) {
+            return 4;
+        }
+        bytes[0] = 0x34;
+        bytes[1] = 0x12;
+        if two.to_le_bytes() != bytes {
+            return 5;
+        }
+        bytes[0] = 0;
+        bytes[1] = 0x56;
+        bytes[2] = 0x34;
+        bytes[3] = 0x12;
+        if four.to_le_bytes() != bytes {
+            return 6;
+        }
+        0
+    }
+
+    #[test]
+    fn zero_negative_and_overflow() -> u8 {
+        let invalid: [u32; 10] = [
+            0x00123456, 0x01003456, 0x02000056, 0x03000000, 0x01fedcba,
+            0x04923456, 0x21010001, 0x22000101, 0x23000001, 0xff123456,
+        ];
+        for &bits in invalid.as_slice() {
+            if Target::from_compact(bits, Network::Regtest).is_some() {
+                return 1;
+            }
+        }
+        // A large exponent alone does not establish overflow.
+        if Target::from_compact(0x21007fff, Network::Regtest).is_none()
+            || Target::from_compact(0x2200007f, Network::Regtest).is_none()
+        {
+            return 2;
+        }
+        0
+    }
+
+    #[test]
+    fn network_and_inclusive_bound() -> u8 {
+        if Target::from_compact(0x1d00ffff, Network::Mainnet).is_none()
+            || Target::from_compact(0x1d010000, Network::Mainnet).is_some()
+            || Target::from_compact(0x1d010000, Network::Testnet).is_some()
+            || Target::from_compact(0x1e0377af, Network::Signet).is_some()
+            || Target::from_compact(0x207fffff, Network::Regtest).is_none()
+            || Target::from_compact(0x21008000, Network::Regtest).is_some()
+        {
+            return 1;
+        }
+        let Some(target) = Target::from_compact(0x1e0377ae, Network::Signet) else { return 2; };
+        let mut hash = [0; 32];
+        hash[27] = 0xae;
+        hash[28] = 0x77;
+        hash[29] = 3;
+        if !target.meets(BlockHash::from_internal(hash)) {
+            return 3;
+        }
+        hash[0] = 1;
+        if target.meets(BlockHash::from_internal(hash)) {
+            return 4;
+        }
+        hash[27] = 0xad;
+        if !target.meets(BlockHash::from_internal(hash)) {
+            return 5;
+        }
+        0
+    }
+}

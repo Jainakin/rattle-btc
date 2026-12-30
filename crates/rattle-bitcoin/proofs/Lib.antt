@@ -4,6 +4,7 @@ pub mod Bech32
 pub mod Sha
 pub mod Ripe
 pub mod Outpoint
+pub mod Pow
 pub mod Scriptnum
 pub mod Classify
 pub mod Curve
@@ -13,6 +14,8 @@ pub from Rattle.rattle_bitcoin.crate.proofs.Curve use curve-default_tactic
 
 pub from Rattle.rattle_bitcoin.crate.proofs.Classify use classify-default_tactic
 pub from Rattle.rattle_bitcoin.crate.proofs.Outpoint use outpoint-default_tactic
+pub from Rattle.rattle_bitcoin.crate.proofs.Outpoint use outpoint-default_tactic as header-default_tactic
+pub from Rattle.rattle_bitcoin.crate.proofs.Pow use pow-default_tactic
 
 from Prim.Native.Nat use bit_and, ℕ, ◌%◌
 from Rattle.core.specs.Lemmas.Auto use auto

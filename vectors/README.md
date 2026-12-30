@@ -526,3 +526,99 @@ after the test flips the low bit of `s`. The test uses
 [spend-wpkh]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L50
 [spend-tr]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L250-L262
 [spend-checks]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L1710-L1760
+
+## Blocks
+
+[blocks.csv](blocks/blocks.csv) contains 13 public blocks in wire order,
+encoded as hex. The hash column uses display order. Each block must pass
+proof of work for its network and commitment checks at the listed SegWit
+state. Both mainnet blocks predate activation. Testnet3 activates at
+[height 834,624][blocks-activation].
+
+- For mainnet genesis, serialize [Core's coinbase][blocks-coinbase] with
+  a 5,000,000,000 satoshi output. Use its transaction ID as the Merkle
+  root and [Core's mainnet header fields and expected hashes][blocks-genesis].
+  The block is 285 bytes. The [MIT notice](compact-size/COPYING) applies.
+- The next ten rows retain the block hashes and bytes of all
+  [BIP158 testnet3 cases][blocks-bip158] in source order under
+  [CC0-1.0][blocks-bip158-license]. The filter fields are unused.
+- The final two rows use rust-bitcoin's [CC0-1.0 fixtures][blocks-rust-license].
+  Keep the hex of the [nine-transaction mainnet block][blocks-nine] and
+  [its published hash][blocks-nine-hash]. Hex-encode the [15-transaction
+  testnet3 block][blocks-fifteen] and take the hash from its filename.
+  [The upstream test][blocks-fifteen-weight] gives 4,283 stripped bytes
+  and 17,168 weight units.
+
+The transaction offsets count bytes from zero at the start of the block.
+Each number is an exclusive transaction end. For witness transactions,
+`start:end` also records the first witness stack byte. A separate Python
+parser read the counts and lengths to locate these boundaries.
+
+[The Rust tests](../differential/tests/blocks.rs) omit the marker, flag
+and stacks up to the four lock time bytes for stripped serialization.
+They use `bitcoin_hashes` for SHA-256d, [Core's Merkle rules][blocks-roots]
+and a zero coinbase witness leaf. Generated cases exercise
+[duplicate subtrees][blocks-roots], [coinbase placement][blocks-position],
+[public domain BIP141 commitments][blocks-witness] and the
+[highest matching output index][blocks-index]. The local wire limit is
+4,000,000 bytes. A legacy block at that limit decodes and
+[weighs 16,000,000 units][blocks-weight].
+
+[blocks-activation]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp#L238-L254
+[blocks-coinbase]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp#L37-L74
+[blocks-genesis]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp#L158-L161
+[blocks-bip158]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0158/testnet-19.json#L3-L12
+[blocks-bip158-license]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0158.mediawiki#L429-L439
+[blocks-rust-license]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/LICENSE
+[blocks-nine]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/p2p/tests/data/block_13b8a.hex
+[blocks-nine-hash]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/p2p/tests/merkle_tree.rs#L8-L15
+[blocks-fifteen]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/bitcoin/tests/data/testnet_block_000000000000045e0b1660b6445b5e5c5ab63c9a4f956be7e1e69be04fa4497b.raw
+[blocks-fifteen-weight]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/bitcoin/tests/block.rs#L20-L67
+[blocks-roots]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/merkle.cpp#L16-L99
+[blocks-position]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/validation.cpp#L3954-L3968
+[blocks-witness]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0141.mediawiki#L39-L80
+[blocks-index]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/validation.h#L154-L172
+[blocks-weight]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/validation.h#L143-L146
+
+### Headers
+
+The header tests reuse the SHA-256d row in [digests.csv](hashes/digests.csv).
+Bitcoin Core's [mainnet genesis constants](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp#L158-L161)
+and [header field order](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/primitives/block.h#L20-L40)
+are under the [MIT license](compact-size/COPYING). The test reads the
+Merkle root and digest in internal order and each integer in little-endian
+order. Replacing the last four bytes with zeros gives the internal SHA-256d
+digest `bf483998a9b44cbf5a113973e34da96b5cf3c7757d75ac3bd7c6b30af5a7c12b`
+with Python's `hashlib`. Its little-endian value exceeds the genesis target.
+The length checks use zero bytes. A local 80-byte case sets every byte to
+`ff` except byte 4, the first byte of the previous block hash, set to `01`.
+It checks the hash order, all 32 version bits and an invalid target.
+
+### Compact proof-of-work targets
+
+The [Core compact vectors](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/arith_uint256_tests.cpp#L415-L541)
+supply the input words and magnitudes in `core_setcompact` and
+`core_setcompact_examples`. The tests reverse Core's hexadecimal byte order
+for `Target::to_le_bytes` and reject zero, negative and overflowing magnitudes
+under [DeriveTarget](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/pow.cpp#L146-L171).
+The [chain parameters](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp)
+supply each network's full limit and genesis compact word. These sources use
+the [MIT license](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/COPYING).
+
+`differential/tests/pow.rs` independently places the three coefficient digits
+in big-endian order. It generates exponent, sign, overflow, network and
+comparison cases and sends the target word and hash in little-endian order.
+
+### Witness commitments
+
+The commitment unit tests use synthetic transactions following the
+[Bitcoin Core Merkle rules](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/merkle.cpp#L49-L97)
+and [witness checks](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/validation.cpp#L3872-L3922)
+under the [MIT license](compact-size/COPYING).
+[Public domain BIP141](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0141.mediawiki#commitment-structure)
+defines the commitment format. Python's `hashlib` computed each SHA-256d
+from the wire bytes. Transactions use version 1, a zero previous hash,
+scriptSig `0101`, final sequence, zero-value outputs and lock time zero.
+The coinbase input uses index `ffffffff`. The witness tree replaces its
+leaf with 32 zero bytes. Reserved values repeat `00` or `42` 32 times.
+The tests vary the input index, output scripts and witness stack explicitly.

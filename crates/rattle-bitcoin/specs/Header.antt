@@ -1,0 +1,40 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.rattle_bitcoin.specs.Hash use sha256d
+use Rattle.rattle_bitcoin.specs.Pow as pow
+from Rattle.rattle_bitcoin.types use address-Network as Network, header-BlockHeader as BlockHeader
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+
+abbrev pub encode : BlockHeader → List ℕ
+encode header =
+    little_endian 4 header.version ++ (header.previous_block_hash.bytes ++ (header.merkle_root ++
+      (little_endian 4 header.time ++ (little_endian 4 header.bits ++ little_endian 4 header.nonce))))
+
+abbrev pub decode : List ℕ → Option BlockHeader
+decode bytes =
+    let previous = drop 4 bytes in
+    let root = drop 32 previous in
+    let time = drop 32 root in
+    let bits = drop 4 time in
+    cond (eqb (length bytes) 80)
+      (some (record {
+          version = of_little_endian (take 4 bytes);
+          previous_block_hash = record { bytes = take 32 previous };
+          merkle_root = take 32 root;
+          time = of_little_endian (take 4 time);
+          bits = of_little_endian (take 4 bits);
+          nonce = of_little_endian (drop 4 bits)
+      })) none
+
+abbrev pub hash : BlockHeader → List ℕ
+hash header = sha256d (encode header)
+
+abbrev pub check_pow : BlockHeader → Network → Bool
+check_pow header network = elim (pow.decode header.bits network) [
+  | none ↦ false
+  | some target ↦ pow.meets target (hash header)
+]

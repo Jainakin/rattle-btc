@@ -1,0 +1,86 @@
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.rattle_bitcoin.specs.Hash use sha256d
+use Rattle.rattle_bitcoin.specs.Merkle as tree
+from Rattle.rattle_bitcoin.specs.Outpoint use all_zero
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, TxIn, TxOut, has_witness, serialize
+from native.Bool use eqb, leb
+from native.List use drop, length, replicate, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub equal : Bytes → Bytes → Bool
+equal = list_eq (λ x y. is_eq (nat_cmp x y))
+
+abbrev pub append_id : Bool → tree.Row → Tx → tree.Row
+append_id witness leaves tx = leaves ++ [ sha256d (serialize tx witness) ]
+
+abbrev pub transaction_root : List Tx → Option Bytes
+transaction_root txs = tree.root (foldl (append_id false) [] txs)
+
+abbrev pub witness_root : List Tx → Option Bytes
+witness_root [] = some (replicate 32 0)
+witness_root (_ ∷ rest) = tree.witness (foldl (append_id true) [ replicate 32 0 ] rest)
+
+abbrev pub coinbase : List TxIn → Bool
+coinbase [] = false
+coinbase (input ∷ rest) =
+    eqb (length rest) 0 && eqb input.previous_output.vout 4294967295
+    && all_zero input.previous_output.txid.bytes
+
+abbrev pub no_coinbase : List Tx → Bool
+no_coinbase [] = true
+no_coinbase (tx ∷ rest) = not (coinbase tx.inputs) && no_coinbase rest
+
+abbrev pub no_witness : List Tx → Bool
+no_witness [] = true
+no_witness (tx ∷ rest) = not (has_witness tx.inputs) && no_witness rest
+
+-- BIP141 ignores the suffix beyond byte 38. A shorter output cannot match.
+abbrev pub candidate : Bytes → Option Bytes
+candidate script =
+    cond (leb 38 (length script) && equal (take 6 script) [ 0x6a, 0x24, 0xaa, 0x21, 0xa9, 0xed ])
+      (some (take 32 (drop 6 script))) none
+
+abbrev pub select : Option Bytes → TxOut → Option Bytes
+select previous output = elim (candidate output.script_pubkey) [
+  | none ↦ previous
+  | some hash ↦ some hash
+]
+
+abbrev pub reserved_item : List Bytes → Option Bytes
+reserved_item [] = none
+reserved_item (item ∷ rest) =
+    cond (eqb (length rest) 0 && eqb (length item) 32) (some item) none
+
+abbrev pub reserved : List TxIn → Option Bytes
+reserved [] = none
+reserved (input ∷ _) = reserved_item input.witness
+
+abbrev pub committed : List Tx → Bytes → Bytes → Bool
+committed txs nonce hash = elim (witness_root txs) [
+  | none ↦ false
+  | some root ↦ equal (sha256d (root ++ nonce)) hash
+]
+
+abbrev pub witness : List Tx → Bool → Bool
+witness [] _ = false
+witness (tx ∷ rest) active =
+    coinbase tx.inputs && (elim (cond active (foldl select none tx.outputs) none) [
+      | none ↦ no_witness (tx ∷ rest)
+      | some hash ↦ elim (reserved tx.inputs) [
+          | none ↦ false
+          | some nonce ↦ committed (tx ∷ rest) nonce hash
+        ]
+    ])
+
+abbrev pub matches : Bytes → List Tx → Bool
+matches expected txs = elim (transaction_root txs) [
+  | none ↦ false
+  | some root ↦ equal root expected
+]
+
+abbrev pub valid : Bytes → List Tx → Bool → Bool
+valid _ [] _ = false
+valid expected (tx ∷ rest) active =
+    no_coinbase rest && matches expected (tx ∷ rest) && witness (tx ∷ rest) active

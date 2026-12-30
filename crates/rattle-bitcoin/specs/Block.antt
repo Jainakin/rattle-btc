@@ -1,0 +1,15 @@
+from Prim.Native.Nat use ℕ
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_bitcoin.specs.Header use encode as header
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, serialize as transaction
+from Rattle.rattle_bitcoin.types use header-BlockHeader as Header
+from native.List use length
+from std.Bool use Bool
+from std.List use List, foldl, ◌++◌
+
+abbrev pub append_tx : Bool → Bytes → Tx → Bytes
+append_tx witness front tx = front ++ transaction tx witness
+
+abbrev pub serialize : Header → List Tx → Bool → Bytes
+serialize head txs witness =
+    foldl (append_tx witness) (header head ++ encode (length txs)) txs
