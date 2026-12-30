@@ -20,7 +20,7 @@ pub(crate) fn price(
     let current = rate.fee(weight)?;
     let Some(old) = replacement else { return Some(current); };
     let extra = old.incremental_relay_rate.fee(weight)?;
-    let floor = extra;
+    let floor = old.evicted_fees.checked_add(extra)?;
     if current.to_sat() < floor.to_sat() { Some(floor) } else { Some(current) }
 }
 
