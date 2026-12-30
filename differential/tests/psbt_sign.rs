@@ -98,10 +98,17 @@ fn reject_conflicts_in_each_map_and_different_transactions() {
     }
     conflict(&fixture(174, 803), &fixture(174, 837));
     conflict(&fixture(174, 803), &fixture(370, 410));
-    let raw = fixture(370, 410);
-    let mut changed = maps(&raw);
+    // Line 406 has no funding transaction, so each altered PSBT is valid
+    // on its own. Line 410 binds the outpoint to a full transaction.
+    let bare = fixture(370, 406);
+    let mut changed = maps(&bare);
     changed[1].get_mut(&vec![0x0e]).unwrap()[0] ^= 1;
-    conflict(&raw, &packet(&changed));
+    conflict(&bare, &packet(&changed));
+    let raw = fixture(370, 410);
+    let mut stale = maps(&raw);
+    stale[1].get_mut(&vec![0x0e]).unwrap()[0] ^= 1;
+    compare(BINARY, b'B', &packet(&stale), None);
+    compare(BINARY, b'M', &merge(&raw, &packet(&stale)), None);
     let mut different = maps(&fixture(370, 414));
     different[1].insert(vec![0x10], 1u32.to_le_bytes().to_vec());
     conflict(&fixture(370, 414), &packet(&different));
