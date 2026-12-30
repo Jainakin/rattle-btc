@@ -1,0 +1,70 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    ScriptClass, classify_script, decode_script_num, encode_push, encode_script_num,
+    is_push_only, is_well_formed, read_instruction,
+};
+
+fn class_name(class: ScriptClass) -> Vec<u8> {
+    match class {
+        ScriptClass::Nonstandard => b"nonstandard".to_vec(),
+        ScriptClass::Pubkey => b"pubkey".to_vec(),
+        ScriptClass::PubkeyHash => b"pubkeyhash".to_vec(),
+        ScriptClass::ScriptHash => b"scripthash".to_vec(),
+        ScriptClass::Multisig => b"multisig".to_vec(),
+        ScriptClass::NullData => b"nulldata".to_vec(),
+        ScriptClass::Anchor => b"anchor".to_vec(),
+        ScriptClass::WitnessV0KeyHash => b"witness_v0_keyhash".to_vec(),
+        ScriptClass::WitnessV0ScriptHash => b"witness_v0_scripthash".to_vec(),
+        ScriptClass::Taproot => b"witness_v1_taproot".to_vec(),
+        ScriptClass::WitnessUnknown => b"witness_unknown".to_vec(),
+    }
+}
+
+fn flag(value: bool) -> u8 {
+    if value { 1 } else { 0 }
+}
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = request.split_first()?;
+    if bytes.len() > 65544 {
+        return None;
+    }
+    Some(match *op {
+        b'P' => encode_push(bytes)?,
+        b'i' | b'I' => {
+            let (opcode, data, rest) = read_instruction(bytes, *op == b'I')?;
+            let mut out = Vec::from([opcode]);
+            out.extend_from_bytes(&(data.len() as u64).to_be_bytes());
+            out.extend_from_bytes(data);
+            out.extend_from_bytes(rest);
+            out
+        }
+        b's' => Vec::from([
+            flag(is_well_formed(bytes, false)),
+            flag(is_well_formed(bytes, true)),
+            flag(is_push_only(bytes)),
+        ]),
+        b'N' => encode_script_num(i64::from_be_bytes(*bytes.as_array()?))?,
+        b'n' | b'm' => {
+            let (limit, data) = bytes.split_first()?;
+            decode_script_num(data, *limit as usize, *op == b'm')?.to_be_bytes().to_vec()
+        }
+        b'C' => class_name(classify_script(bytes)),
+        _ => return None,
+    })
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // One operation, a five-byte header, 65537 data bytes, two suffix bytes and a spare.
+    let mut request = Vec::new();
+    if io::stdin().take(65546).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2 };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

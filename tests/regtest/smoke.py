@@ -6,6 +6,50 @@ import subprocess
 import tempfile
 
 
+def check_script_classes(rpc):
+    path = Path(__file__).resolve().parents[2] / "vectors/script/classes.txt"
+    rows = path.read_text().splitlines()
+    if not rows:
+        raise RuntimeError("no script classification cases")
+    for row in rows:
+        expected, script = row.split()
+        actual = json.loads(rpc("decodescript", script))["type"]
+        if actual != expected:
+            raise RuntimeError(f"decodescript {script} returned {actual}, expected {expected}")
+    print(f"Bitcoin Core matched {len(rows)} script classifications")
+
+
+def check_script_execution(rpc):
+    """Test Core's 15 ADD 16 EQUAL cases on a mature P2SH coinbase without signing."""
+    redeem = "5f936087"
+    address = json.loads(rpc("decodescript", redeem))["p2sh"]
+    blocks = json.loads(rpc("generatetoaddress", "101", address))
+    coinbase = json.loads(rpc("getblock", blocks[0], "2"))["tx"][0]
+    txid = bytes.fromhex(coinbase["txid"])[::-1].hex()
+    p2sh = coinbase["vout"][0]["scriptPubKey"]["hex"]
+    vsize = 89
+    sats_per_vbyte = 1
+    value = (5_000_000_000 - vsize * sats_per_vbyte).to_bytes(8, "little").hex()
+
+    def try_spend(opcode):
+        tx = (
+            f"0200000001{txid}00000000"
+            f"06{opcode}04{redeem}ffffffff"
+            f"01{value}17{p2sh}00000000"
+        )
+        (result,) = json.loads(rpc("testmempoolaccept", json.dumps([tx])))
+        return result
+
+    valid = try_spend("51")
+    if valid["allowed"] is not True or valid["vsize"] != vsize:
+        raise RuntimeError(f"expected a valid {vsize} vB OP_1 spend, got {valid}")
+    invalid = try_spend("52")
+    if (invalid["allowed"] is not False
+            or "false/empty top stack element" not in invalid["reject-reason"]):
+        raise RuntimeError(f"expected OP_2 to evaluate to false, got {invalid}")
+    print("Bitcoin Core accepted OP_1 and rejected OP_2 in the P2SH spend check")
+
+
 def run_node(port):
     with tempfile.TemporaryDirectory() as datadir:
         common = ["-chain=regtest", "-noconf", f"-datadir={datadir}", f"-rpcport={port}"]
@@ -48,6 +92,8 @@ def run_node(port):
                 if len(hashes) != 2 or tip["blocks"] != 2 or tip["bestblockhash"] != hashes[-1]:
                     raise RuntimeError("regtest tip does not match the two mined blocks")
 
+                check_script_classes(rpc)
+                check_script_execution(rpc)
                 rpc("stop")
                 if node.wait(timeout=30) != 0:
                     raise RuntimeError(f"bitcoind exited with status {node.returncode}")
@@ -70,7 +116,7 @@ def main():
 
         tip = run_node(port)
         if tip is not None:
-            print(f"Bitcoin Core 32.2 regtest reached height 2 at {tip} and stopped cleanly")
+            print(f"Bitcoin Core 32.2 regtest verified block 2 at {tip} and stopped cleanly")
             return
         print(f"RPC port {port} was already in use", flush=True)
     raise RuntimeError("RPC port collision on all three startup attempts")

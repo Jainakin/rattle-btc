@@ -1,0 +1,44 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from RattleIntegers.Integer use ltb_ℤ, magnitude, negative, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, []
+from std.Option use Option, none, some
+
+-- The top bit of a nonempty word is reserved for the sign.
+unfoldable pub sign : ℕ → ℕ
+sign size =
+    cond (eqb size 1) 128
+      (cond (eqb size 2) 32768
+        (cond (eqb size 3) 8388608
+          (cond (eqb size 4) 2147483648 549755813888)))
+
+-- Shortest signed width for magnitudes below 2^39.
+unfoldable pub width : ℕ → ℕ
+width m =
+    cond (eqb m 0) 0
+      (cond (ltb m 128) 1
+        (cond (ltb m 32768) 2
+          (cond (ltb m 8388608) 3
+            (cond (ltb m 2147483648) 4 5))))
+
+abbrev pub encode : ℤ → Option (List ℕ)
+encode value =
+    let m = magnitude value in
+    let size = width m in
+    cond (leb 549755813888 m) none
+      (cond (eqb m 0) (some [])
+        (some (little_endian size (cond (ltb_ℤ value (pos 0)) (m + sign size) m))))
+
+abbrev pub decode : List ℕ → ℕ → Bool → Option ℤ
+decode bytes limit strict =
+    let size = length bytes in
+    let raw = of_little_endian bytes in
+    let neg = leb (sign size) raw in
+    let m = cond neg (raw - sign size) raw in
+    cond (ltb 5 limit || ltb limit size) none
+      (cond (eqb size 0) (some (pos 0))
+        (cond (strict && not (eqb (width m) size)) none
+          (some (cond neg (negative m) (pos m)))))

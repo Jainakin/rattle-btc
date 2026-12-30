@@ -151,3 +151,50 @@ independently.
 [threshold]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.h#L48-L53
 [sequence-locks]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/tx_verify.cpp#L23-L115
 [array-decoder]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/consensus_encoding/src/decode/decoders.rs#L425-L527
+
+## Script
+
+[classes.txt](script/classes.txt) pairs a Bitcoin Core output type with
+the exact script bytes in hex. The [Rust tests](../differential/tests/script.rs)
+compare each row with Rattle. [Regtest](../tests/regtest/smoke.py) checks
+the same rows with Core's `decodescript`.
+
+Bitcoin Core at `361336edc54e2215eb48f2f0bbd8974327817145` supplies the
+cases under its [MIT license](compact-size/COPYING).
+
+- Rows 1 through 25 serialize the [Solver success and failure cases][solver-tests]
+  in order. We replaced the random keys with the three compressed [public
+  keys][script-keys] in order. Python's `hashlib` computed HASH160 of the
+  first key for P2PKH and P2WPKH, then HASH160 and SHA-256 of the P2PKH
+  script for P2SH and P2WSH. Core's `uint256::ONE` starts with `01` in
+  serialized order.
+- Rows 26 through 28 encode [Core's passing case][script-pass] and
+  [failing case][script-fail]. The script `5f936087` adds 15 and checks
+  for 16. The input `51` passes. The input `52` fails. Each script in
+  isolation has output type `nonstandard`.
+- Rows 29 through 34 are local variations of [Core's templates][solver].
+  After OP_RETURN, OP_RESERVED and a redundant push both count as
+  [pushes][push-only]. A truncated push fails. Multisig accepts a
+  PUSHDATA1 public key but requires minimal signature and key counts.
+
+The Rust tests use [rust-bitcoin's array decoder][array-decoder] for
+one-, two- and four-byte lengths. An independent Rust model checks
+[push encoding and instruction boundaries][script-ops]. It checks
+[ScriptNum][script-num] minimality by re-encoding the signed magnitude.
+The cases include [Core's number boundaries][num-tests], signed zero
+and redundant sign bytes. For [Core's numeric comparisons][num-vectors],
+we removed each input's push length and used the number on the other
+side of NUMEQUAL as the expected value. Only `8000` is minimal in that set.
+The library limits numbers to five bytes. A push larger than 520 bytes
+can parse even though it exceeds the execution limit.
+
+[solver-tests]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/script_standard_tests.cpp#L30-L224
+[script-keys]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/script_tests.json#L1387
+[script-pass]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/script_tests.json#L37
+[script-fail]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/script_tests.json#L752
+[solver]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/solver.cpp#L35-L220
+[push-only]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.cpp#L276-L296
+[script-ops]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.cpp#L361-L445
+[script-num]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.h#L251-L397
+[num-tests]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/scriptnum_tests.cpp#L14-L18
+[num-vectors]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/script_tests.json#L584-L592

@@ -1,0 +1,70 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Scriptnum {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+use Rattle.rattle_bitcoin.crate.needs {𝓁} as needs
+from Rattle.rattle_bitcoin.specs.Scriptnum use sign, width
+from native.List use drop, drop-replicate, length, length-take_of_le, replicate, take, take_left
+from native.Nat use pow-suc
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub scriptnum-width-returns : needs.scriptnum-width-returns-goal
+unfolding width sign
+scriptnum-width-returns known = grind_qf
+
+pub scriptnum-sign_bit-returns : needs.scriptnum-sign_bit-returns-goal
+unfolding sign
+scriptnum-sign_bit-returns known = grind_qf
+
+-- Narrowing an eight-byte word keeps its low digits in the same order.
+prefix : (n k word : ℕ) → n ≤ k → take n (little_endian k word) ≡ little_endian n word
+prefix zero k word fits = refl
+prefix (suc n) zero word fits = absurd omega
+prefix (suc n) (suc k) word fits =
+    ap (λ rest. word % 256 ∷ rest) (prefix n k (word / 256) omega)
+
+join : (n word : ℕ) → word < 256 ^ n → of_little_endian (little_endian n word) ≡ word
+join zero word fits = omega
+join (suc n) word fits =
+    let high = join n (word / 256) (omega (pow-suc 256 n)) in
+    ap (λ rest. word % 256 + 256 * rest) high ∙ omega
+
+pub scriptnum-pack-returns : needs.scriptnum-pack-returns-goal
+scriptnum-pack-returns known =
+    let n = known.args.size in
+    let word = known.args.raw in
+    grind_qf (prefix n 8 word omega, join n word omega, length-take_of_le n (little_endian 8 word) omega)
+
+-- Zero padding at the high end leaves the numeric value unchanged.
+zeros : (n : ℕ) → of_little_endian (replicate n 0) ≡ 0
+unfolding replicate
+zeros zero = refl
+zeros (suc n) = omega (zeros n)
+
+padded : (bytes : List ℕ) (n : ℕ)
+    → of_little_endian (bytes ++ replicate n 0) ≡ of_little_endian bytes
+padded [] n = zeros n
+padded (x ∷ xs) n = ap (λ high. x + 256 * high) (padded xs n)
+
+below : (n word : ℕ) → of_little_endian (little_endian n word) < 256 ^ n
+below zero word = omega
+below (suc n) word = omega (below n (word / 256), pow-suc 256 n)
+
+read_back : (bytes : List ℕ) (raw : ℕ)
+    → length bytes ≤ 8
+    → raw ≡ of_little_endian (bytes ++ drop (length bytes) (replicate 8 0))
+    → little_endian 8 raw ≡ bytes ++ drop (length bytes) (replicate 8 0)
+    → (raw ≡ of_little_endian bytes) × (little_endian (length bytes) raw ≡ bytes) × (raw < 256 ^ length bytes)
+read_back bytes raw fits joined split =
+    let n = length bytes in
+    let value = joined ∙ ap (λ tail. of_little_endian (bytes ++ tail)) (drop-replicate n 8 0)
+                       ∙ padded bytes (8 - n) in
+    let exact = sym (prefix n 8 raw fits) ∙ ap (take n) split ∙ take_left bytes (drop n (replicate 8 0)) in
+    let small = below n raw in
+    (value, exact, omega (ap of_little_endian exact))
+
+pub scriptnum-read_word-returns : needs.scriptnum-read_word-returns-goal
+scriptnum-read_word-returns known =
+    read_back known.args.bytes.now known.from_le_bytes.result omega grind_qf grind_qf

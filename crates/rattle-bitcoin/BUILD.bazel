@@ -11,6 +11,7 @@ rattle_library(
         "//differential:__pkg__",
         "//differential/fields:__pkg__",
         "//differential/hashes:__pkg__",
+        "//differential/script:__pkg__",
     ],
     deps = ["@rattle//library/std"],
 )

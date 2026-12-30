@@ -1,0 +1,91 @@
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌
+from Rattle.rattle_bitcoin.specs.Script use push_only, read
+from Rattle.rattle_bitcoin.types use classify-ScriptClass as Class
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub byte : List ℕ → ℕ → ℕ
+byte xs i = get_or xs i 0
+
+abbrev pub script_hash : List ℕ → Bool
+script_hash xs =
+    eqb (length xs) 23 && eqb (byte xs 0) 0xa9 && eqb (byte xs 1) 20 && eqb (byte xs 22) 0x87
+
+abbrev pub pubkey_hash : List ℕ → Bool
+pubkey_hash xs =
+    eqb (length xs) 25 && eqb (byte xs 0) 0x76 && eqb (byte xs 1) 0xa9
+    && eqb (byte xs 2) 20 && eqb (byte xs 23) 0x88 && eqb (byte xs 24) 0xac
+
+abbrev pub small : ℕ → Bool
+small op = leb 0x51 op && leb op 0x60
+
+-- Invalid v0 sizes are nonstandard even when the witness program is well formed.
+abbrev pub witness : List ℕ → Option Class
+witness xs =
+    let version = byte xs 0 in
+    let size = byte xs 1 in
+    cond (leb 4 (length xs) && leb (length xs) 42 && (eqb version 0 || small version)
+        && eqb (size + 2) (length xs))
+      (some (cond (eqb version 0)
+        (cond (eqb size 20) Class.WitnessV0KeyHash
+          (cond (eqb size 32) Class.WitnessV0ScriptHash Class.Nonstandard))
+        (cond (eqb version 0x51 && eqb size 32) Class.Taproot
+          (cond (eqb version 0x51 && eqb size 2 && eqb (byte xs 2) 0x4e && eqb (byte xs 3) 0x73)
+            Class.Anchor Class.WitnessUnknown))))
+      none
+
+abbrev pub null_data : List ℕ → Bool
+null_data [] = false
+null_data (op ∷ rest) = eqb op 0x6a && push_only rest
+
+-- CPubKey::ValidSize includes hybrid headers 6 and 7.
+abbrev pub key : List ℕ → Bool
+key xs =
+    let tag = byte xs 0 in
+    (eqb (length xs) 33 && (eqb tag 2 || eqb tag 3))
+    || (eqb (length xs) 65 && (eqb tag 4 || eqb tag 6 || eqb tag 7))
+
+abbrev pub pubkey : List ℕ → Bool
+pubkey xs = elim (read xs false) [
+  | none ↦ false
+  | some it ↦ (eqb it.0 33 || eqb it.0 65) && key it.1
+      && eqb (length it.2) 1 && eqb (byte it.2 0) 0xac
+]
+
+-- Only OP_1..OP_16 and single-byte pushes of 17..20 are minimal positive counts.
+abbrev pub count : ℕ → List ℕ → ℕ
+count op data =
+    let n = byte data 0 in
+    cond (small op) (op - 80)
+      (cond (eqb op 1 && eqb (length data) 1 && leb 17 n && leb n 20) n 0)
+
+-- Room for at most twenty keys and the terminating count.
+abbrev pub keys : ℕ → List ℕ → ℕ → ℕ → Bool
+keys zero _ _ _ = false
+keys (suc room) xs required seen = elim (read xs false) [
+  | none ↦ false
+  | some it ↦ cond (key it.1)
+      (ltb seen 20 && keys room it.2 required (seen + 1))
+      (leb required seen && eqb (count it.0 it.1) seen
+        && eqb (length it.2) 1 && eqb (byte it.2 0) 0xae)
+]
+
+abbrev pub multisig : List ℕ → Bool
+multisig xs = elim (read xs false) [
+  | none ↦ false
+  | some it ↦ let required = count it.0 it.1 in
+      ltb 0 required && keys 21 it.2 required 0
+]
+
+abbrev pub solve : List ℕ → Class
+solve xs = cond (script_hash xs) Class.ScriptHash
+    (elim (witness xs) [
+      | some kind ↦ kind
+      | none ↦ cond (null_data xs) Class.NullData
+          (cond (pubkey xs) Class.Pubkey
+            (cond (pubkey_hash xs) Class.PubkeyHash
+              (cond (multisig xs) Class.Multisig Class.Nonstandard)))
+    ])

@@ -1,0 +1,198 @@
+//! Signed-magnitude stack elements. The push opcode is separate.
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian };
+ghost { from RattleIntegers.Integer use magnitude };
+ghost { use Rattle.rattle_bitcoin.specs.Scriptnum as number };
+
+const LIMIT: u64 = 1 << 39;
+
+fn width(m: u64) -> usize
+    requires { m < 549755813888 }
+    ensures {
+        (result ≡ number.width m) × (result ≤ 5) × ((result ≡ 0) ↔ (m ≡ 0))
+        × (m < number.sign result)
+    }
+{
+    if m == 0 {
+        0
+    } else if m < 128 {
+        1
+    } else if m < 32768 {
+        2
+    } else if m < 8388608 {
+        3
+    } else if m < 2147483648 {
+        4
+    } else {
+        5
+    }
+}
+
+fn sign_bit(size: usize) -> u64
+    requires { (1 ≤ size) × (size ≤ 5) }
+    ensures { (result ≡ number.sign size) × (result ≤ 549755813888) × (2 * result ≡ 256 ^ size) }
+{
+    if size == 1 {
+        128
+    } else if size == 2 {
+        32768
+    } else if size == 3 {
+        8388608
+    } else if size == 4 {
+        2147483648
+    } else {
+        LIMIT
+    }
+}
+
+fn pack(raw: u64, size: usize) -> Vec<u8>
+    requires { (size ≤ 5) × (raw < 256 ^ size) }
+    ensures {
+        (result ≡ little_endian size raw) × (length result ≡ size) × (of_little_endian result ≡ raw)
+    }
+{
+    let bytes = raw.to_le_bytes();
+    let mut out = Vec::new();
+    out.extend_from_bytes(bytes.as_slice().split_at(size).0);
+    out
+}
+
+fn read_word(bytes: &[u8]) -> u64
+    requires { length bytes.now ≤ 5 }
+    ensures {
+        (result ≡ of_little_endian bytes.now) × (little_endian (length bytes.now) result ≡ bytes.now)
+        × (result < 256 ^ length bytes.now)
+    }
+{
+    let mut padded = [0; 8];
+    padded.as_mut_slice().split_at_mut(bytes.len()).0.copy_from_slice(bytes);
+    u64::from_le_bytes(padded)
+}
+
+/// Return the minimal representation, or None when it would exceed five bytes.
+pub fn encode_script_num(value: i64) -> Option<Vec<u8>>
+    ensures exact { result ≡ number.encode value }
+    ensures bounded { elim result [ Some bytes ↦ length bytes ≤ 5 | None ↦ ⊤ ] }
+    ensures round_trip { elim result [ Some bytes ↦ number.decode bytes 5 true ≡ Some value | None ↦ ⊤ ] }
+{
+    let m = value.unsigned_abs();
+    if m >= LIMIT {
+        return None;
+    }
+    if m == 0 {
+        return Some(Vec::new());
+    }
+    let size = width(m);
+    let sign = sign_bit(size);
+    let raw = if value < 0 { m + sign } else { m };
+    Some(pack(raw, size))
+}
+
+/// Use a four-byte limit for arithmetic and five for CLTV and CSV.
+/// Limits above five are unsupported. Permissive decoding accepts signed zero.
+pub fn decode_script_num(bytes: &[u8], max_size: usize, require_minimal: bool) -> Option<i64>
+    ensures exact { result ≡ number.decode bytes.now max_size require_minimal }
+    ensures bounded {
+        elim result [
+          | Some value ↦ (length bytes.now ≤ max_size) × (max_size ≤ 5) × (magnitude value < 549755813888)
+          | None ↦ ⊤
+        ]
+    }
+    ensures canonical {
+        require_minimal ≡ true → elim result [ Some value ↦ number.encode value ≡ Some bytes.now | None ↦ ⊤ ]
+    }
+{
+    let size = bytes.len();
+    if max_size > 5 || size > max_size {
+        return None;
+    }
+    if size == 0 {
+        return Some(0);
+    }
+    let raw = read_word(bytes);
+    let sign = sign_bit(size);
+    let negative = raw >= sign;
+    let m = if negative { raw - sign } else { raw };
+    if require_minimal && width(m) != size {
+        return None;
+    }
+    let value = m as i64;
+    Some(if negative { -value } else { value })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_script_num, encode_script_num};
+
+    fn represented(value: i64, bytes: &[u8]) -> bool {
+        let Some(encoded) = encode_script_num(value) else { return false; };
+        encoded.as_slice() == bytes && decode_script_num(bytes, bytes.len(), true) == Some(value)
+    }
+
+    #[test]
+    fn signed_magnitude() -> u8 {
+        if !represented(0, &[]) || !represented(1, &[1]) || !represented(-2, &[0x82]) {
+            return 1;
+        }
+        if !represented(127, &[0x7f]) || !represented(-127, &[0xff]) {
+            return 2;
+        }
+        if !represented(128, &[0x80, 0]) || !represented(-255, &[0xff, 0x80]) {
+            return 3;
+        }
+        if !represented(32767, &[0xff, 0x7f]) || !represented(-32768, &[0, 0x80, 0x80]) {
+            return 4;
+        }
+        if !represented(8_388_607, &[0xff, 0xff, 0x7f]) || !represented(-8_388_608, &[0, 0, 0x80, 0x80]) {
+            return 5;
+        }
+        if !represented(2_147_483_647, &[0xff, 0xff, 0xff, 0x7f])
+            || !represented(2_147_483_648, &[0, 0, 0, 0x80, 0])
+            || !represented(-4_294_967_295, &[0xff, 0xff, 0xff, 0xff, 0x80])
+        {
+            return 6;
+        }
+        0
+    }
+
+    #[test]
+    fn redundant_sign_bytes() -> u8 {
+        if decode_script_num(&[0x80], 4, true).is_some() || decode_script_num(&[0x80], 4, false) != Some(0) {
+            return 1;
+        }
+        if decode_script_num(&[0], 4, true).is_some() || decode_script_num(&[0, 0x80], 4, false) != Some(0) {
+            return 2;
+        }
+        if decode_script_num(&[1, 0x80], 4, true).is_some() || decode_script_num(&[1, 0x80], 4, false) != Some(-1) {
+            return 3;
+        }
+        if decode_script_num(&[0xff, 0, 0], 4, true).is_some() || decode_script_num(&[0xff, 0, 0], 4, false) != Some(255) {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn script_number_limits() -> u8 {
+        if !represented(549_755_813_887, &[0xff, 0xff, 0xff, 0xff, 0x7f])
+            || !represented(-549_755_813_887, &[0xff; 5])
+        {
+            return 1;
+        }
+        if encode_script_num(549_755_813_888).is_some() || encode_script_num(-549_755_813_888).is_some()
+            || encode_script_num(i64::MIN).is_some() || encode_script_num(i64::MAX).is_some()
+        {
+            return 2;
+        }
+        if decode_script_num(&[0; 6], 5, false).is_some() || decode_script_num(&[1], 0, false).is_some() {
+            return 3;
+        }
+        if decode_script_num(&[], 6, false).is_some() || decode_script_num(&[], usize::MAX, true).is_some() {
+            return 4;
+        }
+        if decode_script_num(&[0, 0, 0, 0x80, 0], 4, false).is_some() {
+            return 5;
+        }
+        0
+    }
+}

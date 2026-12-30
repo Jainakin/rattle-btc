@@ -2,22 +2,29 @@
 
 mod amount;
 mod bounded;
+mod classify;
 mod digest;
 mod identifiers;
 mod locktime;
 mod merkle;
+pub mod opcodes;
 mod outpoint;
 mod ripe;
+mod script;
+mod scriptnum;
 mod sha;
 
 use digest::parent;
 pub use amount::Amount;
 pub use bounded::{read_bytes, write_bytes};
+pub use classify::{ScriptClass, classify_script};
 pub use digest::{hash160, ripemd160, sha256, sha256d, tagged_hash};
 pub use identifiers::{BlockHash, Txid, Wtxid};
 pub use locktime::{AbsoluteLockTime, BlockContext, RelativeLockTime, Sequence, Version};
 pub use merkle::merkle_root;
 pub use outpoint::OutPoint;
+pub use script::{encode_push, is_push_only, is_well_formed, read_instruction};
+pub use scriptnum::{decode_script_num, encode_script_num};
 
 #[cfg(test)]
 mod tests;

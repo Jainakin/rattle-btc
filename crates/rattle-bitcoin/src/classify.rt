@@ -1,0 +1,281 @@
+use crate::{is_push_only, opcodes, read_instruction};
+
+ghost { from Prim.Native.Nat use suc };
+ghost { use Rattle.rattle_bitcoin.specs.Classify as solver };
+
+/// Bitcoin Core's Solver output types. A match says nothing about relay
+/// policy, key validity or whether a spend will succeed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScriptClass {
+    Nonstandard,
+    Pubkey,
+    PubkeyHash,
+    ScriptHash,
+    Multisig,
+    NullData,
+    Anchor,
+    WitnessV0KeyHash,
+    WitnessV0ScriptHash,
+    Taproot,
+    WitnessUnknown,
+}
+
+/// Match an entire scriptPubKey without executing it.
+pub fn classify_script(bytes: &[u8]) -> ScriptClass
+    ensures { result ≡ solver.solve bytes.now }
+{
+    if script_hash(bytes) {
+        return ScriptClass::ScriptHash;
+    }
+    if let Some(kind) = witness(bytes) {
+        return kind;
+    }
+    if null_data(bytes) {
+        return ScriptClass::NullData;
+    }
+    if pubkey(bytes) {
+        return ScriptClass::Pubkey;
+    }
+    if pubkey_hash(bytes) {
+        return ScriptClass::PubkeyHash;
+    }
+    if multisig(bytes) {
+        return ScriptClass::Multisig;
+    }
+    ScriptClass::Nonstandard
+}
+
+fn script_hash(bytes: &[u8]) -> bool
+    ensures { result ≡ solver.script_hash bytes.now }
+{
+    bytes.len() == 23 && bytes[0] == opcodes::OP_HASH160
+        && bytes[1] == 20 && bytes[22] == opcodes::OP_EQUAL
+}
+
+fn pubkey_hash(bytes: &[u8]) -> bool
+    ensures { result ≡ solver.pubkey_hash bytes.now }
+{
+    bytes.len() == 25 && bytes[0] == opcodes::OP_DUP && bytes[1] == opcodes::OP_HASH160
+        && bytes[2] == 20 && bytes[23] == opcodes::OP_EQUALVERIFY && bytes[24] == opcodes::OP_CHECKSIG
+}
+
+fn small(op: u8) -> bool
+    ensures { result ≡ solver.small op }
+{
+    op >= opcodes::OP_1 && op <= opcodes::OP_16
+}
+
+fn witness(bytes: &[u8]) -> Option<ScriptClass>
+    ensures { result ≡ solver.witness bytes.now }
+{
+    if bytes.len() < 4 || bytes.len() > 42 {
+        return None;
+    }
+    let version = bytes[0];
+    let size = bytes[1];
+    if version != opcodes::OP_0 && !small(version) {
+        return None;
+    }
+    if (size as usize) + 2 != bytes.len() {
+        return None;
+    }
+    if version == opcodes::OP_0 {
+        if size == 20 {
+            return Some(ScriptClass::WitnessV0KeyHash);
+        }
+        if size == 32 {
+            return Some(ScriptClass::WitnessV0ScriptHash);
+        }
+        return Some(ScriptClass::Nonstandard);
+    }
+    if version == opcodes::OP_1 && size == 32 {
+        return Some(ScriptClass::Taproot);
+    }
+    if version == opcodes::OP_1 && size == 2 && bytes[2] == 0x4e && bytes[3] == 0x73 {
+        return Some(ScriptClass::Anchor);
+    }
+    Some(ScriptClass::WitnessUnknown)
+}
+
+fn null_data(bytes: &[u8]) -> bool
+    ensures { result ≡ solver.null_data bytes.now }
+{
+    let Some((op, rest)) = bytes.split_first() else { return false; };
+    *op == opcodes::OP_RETURN && is_push_only(rest)
+}
+
+fn key(data: &[u8]) -> bool
+    ensures { result ≡ solver.key data.now }
+{
+    (data.len() == 33 && (data[0] == 2 || data[0] == 3))
+        || (data.len() == 65 && (data[0] == 4 || data[0] == 6 || data[0] == 7))
+}
+
+fn pubkey(bytes: &[u8]) -> bool
+    ensures { result ≡ solver.pubkey bytes.now }
+{
+    let Some((op, data, rest)) = read_instruction(bytes, false) else { return false; };
+    (op == 33 || op == 65) && key(data) && rest.len() == 1 && rest[0] == opcodes::OP_CHECKSIG
+}
+
+// Zero rejects every encoding outside the minimal range 1..=20.
+fn count(op: u8, data: &[u8]) -> u8
+    ensures { result ≡ solver.count op data.now }
+{
+    if small(op) {
+        return op - (opcodes::OP_1 - 1);
+    }
+    if op == 1 && data.len() == 1 && data[0] >= 17 && data[0] <= 20 {
+        return data[0];
+    }
+    0
+}
+
+fn multisig(bytes: &[u8]) -> bool
+    ensures { result ≡ solver.multisig bytes.now }
+{
+    let Some((op, data, rest)) = read_instruction(bytes, false) else { return false; };
+    let required = count(op, data);
+    required > 0 && keys(rest, required, 0)
+}
+
+fn keys(bytes: &[u8], required: u8, seen: u8) -> bool
+    ensures { result ≡ solver.keys (suc (20 - seen)) bytes.now required seen }
+{
+    // Core permits nonminimal pushes for the keys themselves.
+    let Some((op, data, rest)) = read_instruction(bytes, false) else { return false; };
+    if key(data) {
+        return seen < 20 && keys(rest, required, seen + 1);
+    }
+    required <= seen && count(op, data) == seen
+        && rest.len() == 1 && rest[0] == opcodes::OP_CHECKMULTISIG
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ScriptClass, classify_script};
+
+    #[test]
+    fn witness_programs_and_anchor() -> u8 {
+        let mut program = [0u8; 34];
+        program[1] = 32;
+        if classify_script(&program) != ScriptClass::WitnessV0ScriptHash {
+            return 1;
+        }
+        program[0] = 0x51;
+        if classify_script(&program) != ScriptClass::Taproot {
+            return 2;
+        }
+        if classify_script(&[0x51, 2, 0x4e, 0x73]) != ScriptClass::Anchor
+            || classify_script(&[0x51, 2, 0x4e, 0x72]) != ScriptClass::WitnessUnknown
+            || classify_script(&[0x60, 2, 0x4e, 0x73]) != ScriptClass::WitnessUnknown
+        {
+            return 3;
+        }
+        if classify_script(&[0, 2, 0x4e, 0x73]) != ScriptClass::Nonstandard
+            || classify_script(&[0x51, 0x4c, 2, 0x4e, 0x73]) != ScriptClass::Nonstandard
+            || classify_script(&[0x51, 1, 0x4e]) != ScriptClass::Nonstandard
+        {
+            return 4;
+        }
+        let mut short = [0u8; 22];
+        short[1] = 20;
+        if classify_script(&short) != ScriptClass::WitnessV0KeyHash {
+            return 5;
+        }
+        0
+    }
+
+    #[test]
+    fn exact_legacy_templates() -> u8 {
+        let mut hash = [0u8; 25];
+        hash[0] = 0x76;
+        hash[1] = 0xa9;
+        hash[2] = 20;
+        hash[23] = 0x88;
+        hash[24] = 0xac;
+        if classify_script(&hash) != ScriptClass::PubkeyHash {
+            return 1;
+        }
+        hash[23] = 0x87;
+        if classify_script(&hash) != ScriptClass::Nonstandard
+            || classify_script(&hash[1..24]) != ScriptClass::ScriptHash
+        {
+            return 2;
+        }
+        let mut key = [0u8; 67];
+        key[0] = 65;
+        key[1] = 6;
+        key[66] = 0xac;
+        if classify_script(&key) != ScriptClass::Pubkey {
+            return 3;
+        }
+        key[1] = 2;
+        if classify_script(&key) != ScriptClass::Nonstandard {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn return_requires_a_complete_push_only_tail() -> u8 {
+        if classify_script(&[]) != ScriptClass::Nonstandard
+            || classify_script(&[0x6a]) != ScriptClass::NullData
+            || classify_script(&[0x6a, 0x50, 0x4c, 1, 2]) != ScriptClass::NullData
+            || classify_script(&[0x6a, 0x4c, 2, 2]) != ScriptClass::Nonstandard
+            || classify_script(&[0x6a, 0x61]) != ScriptClass::Nonstandard
+        {
+            return 1;
+        }
+        0
+    }
+
+    #[test]
+    fn multisig_checks_count_encoding_and_key_shape() -> u8 {
+        let mut script = [0u8; 39];
+        script[0] = 1;
+        script[1] = 1;
+        script[2] = 0x4c;
+        script[3] = 33;
+        script[4] = 2;
+        script[37] = 0x51;
+        script[38] = 0xae;
+        if classify_script(&script) != ScriptClass::Nonstandard {
+            return 1;
+        }
+        script[1] = 0x51;
+        if classify_script(&script[1..]) != ScriptClass::Multisig {
+            return 2;
+        }
+        script[37] = 0x52;
+        if classify_script(&script[1..]) != ScriptClass::Nonstandard {
+            return 3;
+        }
+        script[37] = 0x51;
+        script[4] = 4;
+        if classify_script(&script[1..]) != ScriptClass::Nonstandard {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn multisig_rejects_more_than_twenty_keys() -> u8 {
+        let mut key = [0u8; 34];
+        key[0] = 33;
+        key[1] = 3;
+        let mut script = Vec::from([1u8, 20]);
+        script.extend_repeating(&key, 20);
+        script.extend_from_bytes(&[1, 20, 0xae]);
+        if classify_script(script.as_slice()) != ScriptClass::Multisig {
+            return 1;
+        }
+        let mut too_many = Vec::from([1u8, 21]);
+        too_many.extend_repeating(&key, 21);
+        too_many.extend_from_bytes(&[1, 21, 0xae]);
+        if classify_script(too_many.as_slice()) != ScriptClass::Nonstandard {
+            return 2;
+        }
+        0
+    }
+}

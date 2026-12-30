@@ -1,0 +1,68 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- The shortest prefix for a literal of length n.
+abbrev pub prefix : ℕ → ℕ
+prefix n = cond (leb n 75) n (cond (leb n 255) 76 (cond (leb n 65535) 77 78))
+
+-- A single-byte 00 is different from the empty vector pushed by OP_0.
+abbrev pub opcode : Bytes → ℕ
+opcode [] = 0
+opcode (first ∷ more) =
+    cond (eqb (length more) 0 && leb 1 first && leb first 16) (80 + first)
+        (cond (eqb (length more) 0 && eqb first 129) 79 (prefix (1 + length more)))
+
+abbrev pub push : Bytes → Option Bytes
+push data =
+    let op = opcode data in
+    let n = length data in
+    cond (ltb 4294967295 n) none
+      (some (cond (ltb 78 op) [ op ]
+        (cond (ltb op 76) (op ∷ data)
+          (cond (eqb op 76) (76 ∷ n ∷ data)
+            (cond (eqb op 77) (77 ∷ (little_endian 2 n ++ data))
+                              (78 ∷ (little_endian 4 n ++ data)))))))
+
+abbrev pub sized : ℕ → Bytes → Option (ℕ × Bytes)
+sized width body = cond (leb width (length body))
+    (some (of_little_endian (take width body), drop width body)) none
+
+abbrev pub header : ℕ → Bytes → Option (ℕ × Bytes)
+header op body =
+    cond (ltb op 76) (some (op, body))
+      (cond (eqb op 76) (sized 1 body)
+        (cond (eqb op 77) (sized 2 body) (sized 4 body)))
+
+abbrev pub read : Bytes → Bool → Option (ℕ × Bytes × Bytes)
+read [] _ = none
+read (op ∷ body) strict =
+    cond (ltb 78 op) (some (op, [], body))
+      (elim (header op body) [
+        | none ↦ none
+        | some pair ↦
+          let data = take pair.0 pair.1 in
+          cond (leb pair.0 (length pair.1) && (not strict || eqb op (opcode data)))
+              (some (op, data, drop pair.0 pair.1)) none
+      ])
+
+-- A successful read consumes at least one byte. One step per input byte
+-- suffices even if every instruction is a single opcode.
+abbrev pub scan : Bytes → Bytes → Bool → Bool → Bool
+scan [] bytes _ _ = eqb (length bytes) 0
+scan (_ ∷ steps) bytes strict pushes =
+    cond (eqb (length bytes) 0) true
+      (elim (read bytes strict) [
+        | none ↦ false
+        | some it ↦ (not pushes || leb it.0 96) && scan steps it.2 strict pushes
+      ])
+
+abbrev pub push_only : Bytes → Bool
+push_only bytes = scan bytes bytes false true
