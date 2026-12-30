@@ -1,0 +1,156 @@
+use core::marker::Model;
+use crate::{decode_u64, encode_u64};
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+ghost { use Rattle.rattle_bitcoin.specs.Amount as money };
+
+const MAX_MONEY: u64 = 2_100_000_000_000_000;
+
+/// Whole satoshis within Bitcoin Core's MoneyRange.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Amount {
+    sat: u64,
+    ghost in_range: { sat ≤ money.limit },
+}
+
+impl Model for Amount {
+    ghost Value = { ℕ };
+    ghost Amount = { λ sat. sat };
+}
+
+impl Amount {
+    pub fn from_sat(sat: u64) -> Option<Self>
+        ensures exact { result ≡ money.check sat }
+        ensures bounded { money.Bounded result }
+    {
+        if sat > MAX_MONEY {
+            return None;
+        }
+        Some(Self { sat })
+    }
+
+    pub fn to_sat(self) -> u64
+        ensures exact { result ≡ self }
+        ensures bounded { result ≤ money.limit }
+    {
+        self.sat
+    }
+
+    pub fn checked_add(self, other: Amount) -> Option<Self>
+        ensures exact { result ≡ money.check (self + other) }
+        ensures bounded { money.Bounded result }
+    {
+        Self::from_sat(self.sat.checked_add(other.sat)?)
+    }
+
+    pub fn checked_sub(self, other: Amount) -> Option<Self>
+        ensures exact { result ≡ cond (leb other self) (Some (self - other)) None }
+        ensures bounded { money.Bounded result }
+    {
+        let sat = self.sat.checked_sub(other.sat)?;
+        Some(Self { sat })
+    }
+
+    pub fn checked_mul(self, factor: u64) -> Option<Self>
+        ensures exact { result ≡ money.check (self * factor) }
+        ensures bounded { money.Bounded result }
+    {
+        Self::from_sat(self.sat.checked_mul(factor)?)
+    }
+
+    /// Round down to whole satoshis. A zero divisor returns None.
+    pub fn checked_div(self, factor: u64) -> Option<Self>
+        ensures exact { result ≡ cond (eqb factor 0) None (Some (self / factor)) }
+        ensures bounded { money.Bounded result }
+    {
+        if factor == 0 {
+            return None;
+        }
+        Some(Self { sat: self.sat / factor })
+    }
+
+    pub fn encode(self) -> [u8; 8]
+        ensures bytes { result ≡ little_endian 8 self }
+        ensures round_trip { money.parse (specs.fixed 8 result) ≡ Some self }
+    {
+        encode_u64(self.sat)
+    }
+
+    /// Decode one signed little-endian output value. Reject negatives and excess value.
+    pub fn decode(bytes: &[u8]) -> Option<Self>
+        ensures exact { result ≡ money.parse (specs.fixed 8 bytes.now) }
+        ensures bounded { money.Bounded result }
+        ensures canonical { elim result [ Some n ↦ bytes.now ≡ little_endian 8 n | None ↦ ⊤ ] }
+    {
+        Self::from_sat(decode_u64(bytes)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Amount;
+
+    #[test]
+    fn money_range() -> u8 {
+        let Some(zero) = Amount::from_sat(0) else { return 1; };
+        let Some(one) = Amount::from_sat(1) else { return 2; };
+        let Some(max) = Amount::from_sat(2_100_000_000_000_000) else { return 3; };
+        let Some(below) = Amount::from_sat(2_099_999_999_999_999) else { return 4; };
+
+        if zero.to_sat() != 0 || max.to_sat() != 2_100_000_000_000_000 {
+            return 5;
+        }
+        if Amount::from_sat(2_100_000_000_000_001).is_some() || Amount::from_sat(u64::MAX).is_some() {
+            return 6;
+        }
+        if below.checked_add(one) != Some(max) || max.checked_add(one).is_some() {
+            return 7;
+        }
+        if max.checked_sub(max) != Some(zero) || zero.checked_sub(one).is_some() {
+            return 8;
+        }
+        0
+    }
+
+    #[test]
+    fn scales_whole_satoshis() -> u8 {
+        let Some(zero) = Amount::from_sat(0) else { return 1; };
+        let Some(two) = Amount::from_sat(2) else { return 2; };
+        let Some(five) = Amount::from_sat(5) else { return 3; };
+        let Some(max) = Amount::from_sat(2_100_000_000_000_000) else { return 4; };
+
+        if two.checked_mul(1_050_000_000_000_000) != Some(max) || max.checked_mul(2).is_some() {
+            return 5;
+        }
+        // This product would wrap to zero in unchecked 64-bit arithmetic.
+        if two.checked_mul(0x8000_0000_0000_0000).is_some() || zero.checked_mul(u64::MAX) != Some(zero) {
+            return 6;
+        }
+        if five.checked_div(2) != Some(two) || five.checked_div(0).is_some() {
+            return 7;
+        }
+        if max.checked_div(u64::MAX) != Some(zero) || max.checked_div(1) != Some(max) {
+            return 8;
+        }
+        0
+    }
+
+    #[test]
+    fn signed_amount_wire_range() -> u8 {
+        let Some(max) = Amount::from_sat(2_100_000_000_000_000) else { return 1; };
+        let bytes = [0x00, 0x40, 0x07, 0x5a, 0xf0, 0x75, 0x07, 0x00];
+        if max.encode() != bytes || Amount::decode(&bytes) != Some(max) {
+            return 2;
+        }
+        if Amount::decode(&[0x01, 0x40, 0x07, 0x5a, 0xf0, 0x75, 0x07, 0x00]).is_some() {
+            return 3;
+        }
+        if Amount::decode(&[0xff; 8]).is_some() || Amount::decode(&[0, 0, 0, 0, 0, 0, 0, 0x80]).is_some() {
+            return 4;
+        }
+        if Amount::decode(&[0; 7]).is_some() || Amount::decode(&[0; 9]).is_some() {
+            return 5;
+        }
+        0
+    }
+}

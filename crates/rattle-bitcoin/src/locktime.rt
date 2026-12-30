@@ -1,0 +1,281 @@
+//! Post-activation transaction finality and per-input lock checks.
+
+use core::marker::Model;
+use crate::{decode_u32, encode_u32};
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+ghost { use Rattle.rattle_bitcoin.specs.Locks as locks };
+
+const LOCKTIME_THRESHOLD: u32 = 500_000_000;
+const DISABLE_FLAG: u32 = 1 << 31;
+const TIME_FLAG: u32 = 1 << 22;
+
+/// Height of a block and median time past of the preceding block.
+/// Use the genesis block's median time for a coin confirmed at height zero.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BlockContext {
+    pub height: u32,
+    pub previous_mtp: u32,
+}
+
+// Keep all bits, including those with no current consensus meaning.
+macro_rules! consensus_field {
+    ($name:ident) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct $name {
+            raw: u32,
+        }
+
+        impl $name {
+            pub fn from_consensus(raw: u32) -> Self
+                ensures { result ≡ raw }
+            {
+                Self { raw }
+            }
+
+            pub fn to_consensus(self) -> u32
+                ensures { result ≡ self }
+            {
+                self.raw
+            }
+
+            pub fn encode(self) -> [u8; 4]
+                ensures bytes { result ≡ little_endian 4 self }
+                ensures round_trip { specs.fixed 4 result ≡ Some self }
+            {
+                encode_u32(self.raw)
+            }
+
+            pub fn decode(bytes: &[u8]) -> Option<Self>
+                ensures exact { result ≡ specs.fixed 4 bytes.now }
+                ensures canonical { elim result [ Some n ↦ bytes.now ≡ little_endian 4 n | None ↦ ⊤ ] }
+            {
+                Some(Self::from_consensus(decode_u32(bytes)?))
+            }
+        }
+    };
+}
+
+consensus_field!(Version);
+consensus_field!(Sequence);
+consensus_field!(AbsoluteLockTime);
+
+impl Model for Version {
+    ghost Value = { ℕ };
+    ghost Version = { λ raw. raw };
+}
+
+impl Model for Sequence {
+    ghost Value = { ℕ };
+    ghost Sequence = { λ raw. raw };
+}
+
+impl Model for AbsoluteLockTime {
+    ghost Value = { ℕ };
+    ghost AbsoluteLockTime = { λ raw. raw };
+}
+
+impl Sequence {
+    pub fn is_final(self) -> bool
+        ensures { result ≡ eqb self 4294967295 }
+    {
+        self.raw == u32::MAX
+    }
+
+    /// BIP68 treats the transaction version as unsigned. A zero delay
+    /// still denotes an enabled lock, distinct from a disabled sequence.
+    pub fn relative_lock_time(self, version: Version, coinbase: bool) -> Option<RelativeLockTime>
+        ensures applicability {
+            elim result [
+              | None ↦ locks.enabled self version coinbase ≡ false
+              | Some lock ↦ locks.enabled self version coinbase ≡ true
+            ]
+        }
+        ensures delay {
+            elim result [
+              | None ↦ ⊤
+              | Some lock ↦ (lock.time ≡ locks.by_time self) × (lock.count ≡ bit_and self 65535)
+            ]
+        }
+    {
+        if coinbase || version.raw < 2 || (self.raw & DISABLE_FLAG) != 0 {
+            return None;
+        }
+        Some(RelativeLockTime {
+            time: (self.raw & TIME_FLAG) != 0,
+            count: (self.raw % 65536) as u16,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct RelativeLockTime {
+    time: bool,
+    count: u16,
+}
+
+impl RelativeLockTime {
+    pub fn is_time(self) -> bool
+        ensures { result ≡ self.time }
+    {
+        self.time
+    }
+
+    /// Blocks or 512-second intervals, according to is_time().
+    pub fn units(self) -> u16
+        ensures { result ≡ self.count }
+    {
+        self.count
+    }
+
+    /// Check one input against the first eligible block or time. Widen
+    /// before adding the delay so a large base cannot wrap into the past.
+    pub fn is_satisfied_by(self, confirmed: BlockContext, candidate: BlockContext) -> bool
+        ensures bip68 {
+            result ≡ locks.mature self.time self.count confirmed.height confirmed.previous_mtp
+                                  candidate.height candidate.previous_mtp
+        }
+    {
+        let units = self.count as u64;
+        if self.time {
+            return (confirmed.previous_mtp as u64) + units * 512 <= candidate.previous_mtp as u64;
+        }
+        (confirmed.height as u64) + units <= candidate.height as u64
+    }
+}
+
+fn all_final(sequences: &[Sequence]) -> bool
+    ensures { result ≡ locks.all_final sequences.now }
+{
+    for sequence in sequences {
+        if !sequence.is_final() {
+            return false;
+        }
+    }
+    true
+}
+
+impl AbsoluteLockTime {
+    pub fn is_time(self) -> bool
+        ensures { result ≡ leb 500000000 self }
+    {
+        self.raw >= LOCKTIME_THRESHOLD
+    }
+
+    /// IsFinalTx takes the sequences of all inputs, in any order.
+    pub fn is_final(self, candidate: BlockContext, sequences: &[Sequence]) -> bool
+        ensures finality { result ≡ locks.final self candidate.height candidate.previous_mtp sequences.now }
+    {
+        let limit = if self.is_time() { candidate.previous_mtp } else { candidate.height };
+        self.raw == 0 || self.raw < limit || all_final(sequences)
+    }
+
+    /// BIP65 after ScriptNum decoding. Only the current input's sequence
+    /// matters here. Compare in i64 so a five-byte operand cannot truncate.
+    pub fn permits_cltv(self, operand: i64, sequence: Sequence) -> bool
+        ensures bip65 { result ≡ locks.cltv self operand sequence }
+    {
+        operand >= 0 && operand <= self.raw as i64
+            && (operand >= LOCKTIME_THRESHOLD as i64) == self.is_time()
+            && !sequence.is_final()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AbsoluteLockTime, BlockContext, Sequence, Version};
+
+    #[test]
+    fn consensus_fields_preserve_high_bits() -> u8 {
+        let bytes = [0x02, 0x00, 0x40, 0x80];
+        let raw = 0x8040_0002;
+        let version = Version::from_consensus(raw);
+        let sequence = Sequence::from_consensus(raw);
+        let lock = AbsoluteLockTime::from_consensus(raw);
+        if version.encode() != bytes || Version::decode(&bytes) != Some(version) {
+            return 1;
+        }
+        if sequence.encode() != bytes || Sequence::decode(&bytes) != Some(sequence) {
+            return 2;
+        }
+        if lock.encode() != bytes || AbsoluteLockTime::decode(&bytes) != Some(lock) {
+            return 3;
+        }
+        if Version::decode(&[0; 3]).is_some() || Sequence::decode(&[0; 5]).is_some() {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn absolute_lock_requires_strict_progress() -> u8 {
+        let open = Sequence::from_consensus(0xffff_fffe);
+        let last = Sequence::from_consensus(0xffff_ffff);
+        let candidate = BlockContext { height: 42, previous_mtp: 500_000_000 };
+        let height = AbsoluteLockTime::from_consensus(42);
+        let time = AbsoluteLockTime::from_consensus(500_000_000);
+        if height.is_final(candidate, &[last, open]) || time.is_final(candidate, &[open]) {
+            return 1;
+        }
+        if !height.is_final(candidate, &[last, last]) || !time.is_final(candidate, &[]) {
+            return 2;
+        }
+        if !AbsoluteLockTime::from_consensus(41).is_final(candidate, &[open]) {
+            return 3;
+        }
+        if !AbsoluteLockTime::from_consensus(0).is_final(BlockContext { height: 0, previous_mtp: 0 }, &[open]) {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn cltv_compares_same_kind_and_checks_current_input() -> u8 {
+        let open = Sequence::from_consensus(0xffff_fffe);
+        let time = AbsoluteLockTime::from_consensus(500_000_000);
+        let height = AbsoluteLockTime::from_consensus(499_999_999);
+        if !time.permits_cltv(500_000_000, open) || time.permits_cltv(499_999_999, open) {
+            return 1;
+        }
+        if height.permits_cltv(-1, open) || height.permits_cltv(1, Sequence::from_consensus(u32::MAX)) {
+            return 2;
+        }
+        if time.permits_cltv(500_000_001, open) || time.permits_cltv(4_294_967_296, open) {
+            return 3;
+        }
+        if !AbsoluteLockTime::from_consensus(u32::MAX).permits_cltv(4_294_967_295, open) {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn bip68_uses_confirmations_and_previous_median_time() -> u8 {
+        let version = Version::from_consensus(2);
+        let blocks = Sequence::from_consensus(0x7fbf_0002);
+        let time = Sequence::from_consensus(0x0040_0001);
+        let disabled = Sequence::from_consensus(0x8000_0000);
+        if disabled.relative_lock_time(version, false).is_some() || time.relative_lock_time(version, true).is_some() {
+            return 1;
+        }
+        if blocks.relative_lock_time(Version::from_consensus(1), false).is_some() {
+            return 2;
+        }
+        let Some(height_lock) = blocks.relative_lock_time(version, false) else { return 3; };
+        let Some(time_lock) = time.relative_lock_time(Version::from_consensus(u32::MAX), false) else { return 4; };
+        let base = BlockContext { height: 7, previous_mtp: 10_000 };
+        let early = BlockContext { height: 8, previous_mtp: 10_511 };
+        let ready = BlockContext { height: 9, previous_mtp: 10_512 };
+        if height_lock.is_satisfied_by(base, early) || time_lock.is_satisfied_by(base, early) {
+            return 5;
+        }
+        if !height_lock.is_satisfied_by(base, ready) || !time_lock.is_satisfied_by(base, ready) {
+            return 6;
+        }
+        let max = BlockContext { height: u32::MAX, previous_mtp: u32::MAX };
+        if height_lock.is_satisfied_by(max, max) || time_lock.is_satisfied_by(max, max) {
+            return 7;
+        }
+        0
+    }
+}

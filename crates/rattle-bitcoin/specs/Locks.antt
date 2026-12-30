@@ -1,0 +1,30 @@
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌
+from RattleIntegers.Integer use leb_ℤ, pos, ℤ
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub all_final : List ℕ → Bool
+all_final [] = true
+all_final (s ∷ rest) = eqb s 4294967295 && all_final rest
+
+abbrev pub final : ℕ → ℕ → ℕ → List ℕ → Bool
+final lock height mtp sequences =
+    eqb lock 0 || ltb lock (cond (ltb lock 500000000) height mtp) || all_final sequences
+
+abbrev pub cltv : ℕ → ℤ → ℕ → Bool
+cltv lock operand sequence =
+    leb_ℤ (pos 0) operand && leb_ℤ operand (pos lock)
+    && cond (ltb lock 500000000) (not (leb_ℤ (pos 500000000) operand)) (leb_ℤ (pos 500000000) operand)
+    && not (eqb sequence 4294967295)
+
+abbrev pub enabled : ℕ → ℕ → Bool → Bool
+enabled sequence version coinbase =
+    leb 2 version && not coinbase && eqb (bit_and sequence 2147483648) 0
+
+abbrev pub by_time : ℕ → Bool
+by_time sequence = not (eqb (bit_and sequence 4194304) 0)
+
+abbrev pub mature : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+mature time units height mtp next_height next_mtp =
+    cond time (leb (mtp + units * 512) next_mtp) (leb (height + units) next_height)

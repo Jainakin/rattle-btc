@@ -1,0 +1,130 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    AbsoluteLockTime, Amount, BlockContext, OutPoint, Sequence, Txid, Version,
+};
+
+fn flag(value: bool) -> u8 {
+    if value { 1 } else { 0 }
+}
+
+fn arithmetic(op: u8, bytes: &[u8]) -> Option<Amount> {
+    let (left, right) = bytes.split_at_checked(8)?;
+    let amount = Amount::from_sat(u64::from_be_bytes(*left.as_array()?))?;
+    let rhs = u64::from_be_bytes(*right.as_array()?);
+    match op {
+        b'+' => amount.checked_add(Amount::from_sat(rhs)?),
+        b'-' => amount.checked_sub(Amount::from_sat(rhs)?),
+        b'*' => amount.checked_mul(rhs),
+        b'/' => amount.checked_div(rhs),
+        _ => None,
+    }
+}
+
+fn take_u32(bytes: &[u8]) -> Option<(u32, &[u8])> {
+    let (word, rest) = bytes.split_at_checked(4)?;
+    Some((u32::from_be_bytes(*word.as_array()?), rest))
+}
+
+fn context(bytes: &[u8]) -> Option<(BlockContext, &[u8])> {
+    let (height, rest) = take_u32(bytes)?;
+    let (previous_mtp, rest) = take_u32(rest)?;
+    Some((BlockContext { height, previous_mtp }, rest))
+}
+
+fn finality(bytes: &[u8]) -> Option<bool> {
+    let (lock, rest) = take_u32(bytes)?;
+    let (candidate, rest) = context(rest)?;
+    let (words, trailing) = rest.as_chunks::<4>();
+    if !trailing.is_empty() {
+        return None;
+    }
+    let mut sequences = Vec::new();
+    for word in words {
+        sequences.push(Sequence::from_consensus(u32::from_be_bytes(*word)));
+    }
+    Some(AbsoluteLockTime::from_consensus(lock).is_final(candidate, sequences.as_slice()))
+}
+
+fn cltv(bytes: &[u8]) -> Option<bool> {
+    let (lock, rest) = take_u32(bytes)?;
+    let (sequence, rest) = take_u32(rest)?;
+    let operand = i64::from_be_bytes(*rest.as_array()?);
+    Some(AbsoluteLockTime::from_consensus(lock).permits_cltv(
+        operand, Sequence::from_consensus(sequence),
+    ))
+}
+
+fn relative(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (version, rest) = take_u32(bytes)?;
+    let (sequence, rest) = take_u32(rest)?;
+    let (coinbase, rest) = take_u32(rest)?;
+    let (confirmed, rest) = context(rest)?;
+    let (candidate, rest) = context(rest)?;
+    if coinbase > 1 || !rest.is_empty() {
+        return None;
+    }
+    let seq = Sequence::from_consensus(sequence);
+    let Some(lock) = seq.relative_lock_time(Version::from_consensus(version), coinbase == 1) else {
+        return Some(Vec::new());
+    };
+    let [hi, lo] = lock.units().to_be_bytes();
+    let satisfied = lock.is_satisfied_by(confirmed, candidate);
+    Some(Vec::from([flag(lock.is_time()), hi, lo, flag(satisfied)]))
+}
+
+// The test protocol uses display-order txids and big-endian integers.
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = request.split_first()?;
+    Some(match *op {
+        b'A' => Amount::from_sat(u64::from_be_bytes(*bytes.as_array()?))?.encode().to_vec(),
+        b'a' => Amount::decode(bytes)?.to_sat().to_be_bytes().to_vec(),
+        b'+' | b'-' | b'*' | b'/' => arithmetic(*op, bytes)?.to_sat().to_be_bytes().to_vec(),
+        b'V' => Version::from_consensus(u32::from_be_bytes(*bytes.as_array()?)).encode().to_vec(),
+        b'v' => Version::decode(bytes)?.to_consensus().to_be_bytes().to_vec(),
+        b'S' => Sequence::from_consensus(u32::from_be_bytes(*bytes.as_array()?)).encode().to_vec(),
+        b's' => {
+            let sequence = Sequence::decode(bytes)?;
+            let mut output = sequence.to_consensus().to_be_bytes().to_vec();
+            output.push(flag(sequence.is_final()));
+            output
+        }
+        b'L' => AbsoluteLockTime::from_consensus(u32::from_be_bytes(*bytes.as_array()?)).encode().to_vec(),
+        b'l' => {
+            let lock = AbsoluteLockTime::decode(bytes)?;
+            let mut output = lock.to_consensus().to_be_bytes().to_vec();
+            output.push(flag(lock.is_time()));
+            output
+        }
+        b'O' => {
+            let (hash, index) = bytes.split_at_checked(32)?;
+            let txid = Txid::from_display(*hash.as_array()?);
+            OutPoint::new(txid, u32::from_be_bytes(*index.as_array()?)).encode().to_vec()
+        }
+        b'o' => {
+            let point = OutPoint::decode(bytes)?;
+            let mut output = point.txid().to_display().to_vec();
+            output.extend_from_bytes(&point.vout().to_be_bytes());
+            output.push(flag(point.is_null()));
+            output
+        }
+        b'f' => Vec::from([flag(finality(bytes)?)]),
+        b'c' => Vec::from([flag(cltv(bytes)?)]),
+        b'r' => relative(bytes)?,
+        _ => return None,
+    })
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // One operation, a payload no larger than an outpoint and one trailing byte.
+    let mut request = Vec::new();
+    if io::stdin().take(38).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2 };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

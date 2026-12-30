@@ -9,6 +9,7 @@ rattle_library(
         "//crates/rattle-miniscript:__pkg__",
         "//crates/rattle-psbt:__pkg__",
         "//differential:__pkg__",
+        "//differential/fields:__pkg__",
         "//differential/hashes:__pkg__",
     ],
     deps = ["@rattle//library/std"],

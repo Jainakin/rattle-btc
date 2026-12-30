@@ -1,8 +1,13 @@
 pub mod Sha
 pub mod Ripe
+pub mod Outpoint
 
-from Prim.Native.Nat use ℕ
+pub from Rattle.rattle_bitcoin.crate.proofs.Outpoint use outpoint-default_tactic
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌
 from Rattle.core.specs.Lemmas.Auto use auto
+from native.Bits use bit_and-two-pow-sub-one
+from native.Nat use div-le_self
 from native.List use length, length-eq-zero_iff
 from std.List use List, [], reverse-reverse
 from std.Path use ◌≡◌
@@ -10,4 +15,7 @@ from std.Path use ◌≡◌
 pub empty : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
 empty xs = (length-eq-zero_iff xs).0
 
-pub ruleset default_tactic = (auto, empty, reverse-reverse)
+pub low_word : (n : ℕ) → bit_and n 65535 ≡ n % 65536
+low_word = bit_and-two-pow-sub-one 16
+
+pub ruleset default_tactic = (auto, empty, reverse-reverse, div-le_self, low_word)

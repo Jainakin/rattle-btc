@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Outpoint {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Outpoint use all_zero
+from std.Path use ◌≡◌
+
+abbrev pub outpoint-all_zero : given.outpoint-all_zero-given
+outpoint-all_zero = record {
+    loop-byte = λ now. all_zero now.byte-iterator ≡ all_zero now.bytes.now;
+}

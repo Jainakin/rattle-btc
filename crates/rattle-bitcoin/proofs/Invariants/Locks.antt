@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Locks {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Locks use all_final
+from std.Path use ◌≡◌
+
+abbrev pub locktime-all_final : given.locktime-all_final-given
+locktime-all_final = record {
+    loop-sequence = λ now. all_final now.sequence-iterator ≡ all_final now.sequences.now;
+}
