@@ -1,0 +1,114 @@
+//! Resolved BIP 380 public keys and the non-expression arguments of BIP 379.
+use crate::{Context, Leaf};
+use rattle_bitcoin::PublicKey;
+
+// Leave the delimiter for the caller, which knows what may follow.
+pub(crate) fn word(bytes: &[u8]) -> (&[u8], &[u8]) {
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if b == b'(' || b == b')' || b == b',' || b == b':' {
+            return bytes.split_at(i);
+        }
+    }
+    (bytes, &[])
+}
+
+pub(crate) fn expect(bytes: &[u8], delimiter: u8) -> Option<&[u8]> {
+    let (first, rest) = bytes.split_first()?;
+    if *first != delimiter { return None; }
+    Some(rest)
+}
+
+// Every numeric operand is positive, including k in both multisig forms.
+pub(crate) fn number(bytes: &[u8]) -> Option<usize>
+    ensures { elim result [ Some n ↦ 0 < n | None ↦ ⊤ ] }
+{
+    if *bytes.first()? == b'0' { return None; }
+    let mut value = 0usize;
+    for &byte in bytes {
+        let digit = byte.checked_sub(b'0')?;
+        if digit > 9 { return None; }
+        value = value.checked_mul(10)?.checked_add(digit as usize)?;
+    }
+    if value == 0 { return None; }
+    Some(value)
+}
+
+fn nibble(b: u8) -> Option<u8> {
+    if b >= b'0' && b <= b'9' { return Some(b - b'0'); }
+    if b >= b'a' && b <= b'f' { return Some(b - b'a' + 10); }
+    if b >= b'A' && b <= b'F' { return Some(b - b'A' + 10); }
+    None
+}
+
+fn key(ctx: Context, text: &[u8]) -> Option<()> {
+    let width = text.len();
+    if width != 66 && !(width == 64 && ctx == Context::Tap)
+        && !(width == 130 && ctx == Context::Legacy)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    for pair in text.as_chunks::<2>().0 {
+        bytes.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    if width == 64 {
+        PublicKey::from_x_only(*bytes.as_slice().as_array::<32>()?)?;
+    } else {
+        PublicKey::parse(bytes.as_slice())?;
+    }
+    Some(())
+}
+
+fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<&[u8]> {
+    let (digits, tail) = word(body);
+    let required = number(digits)?;
+    if required > limit { return None; }
+    let mut rest = tail;
+    let mut previous: &[u8] = &[];
+    for i in 0..limit {
+        let (encoded, tail) = word(expect(rest, b',')?);
+        if encoded.is_empty() { return None; }
+        // Repetitions still count as operands. Avoid lifting an identical point twice.
+        if encoded != previous { key(ctx, encoded)?; }
+        previous = encoded;
+        let (delimiter, next) = tail.split_first()?;
+        if *delimiter == b')' {
+            if i + 1 < required { return None; }
+            return Some(next);
+        }
+        rest = tail;
+    }
+    None
+}
+
+pub(crate) fn atom<'a>(
+    ctx: Context, name: &[u8], body: &'a [u8],
+) -> Option<(Leaf, &'a [u8])> {
+    if name == b"multi" { return Some((Leaf::Multi, multisig(ctx, body, 20)?)); }
+    if name == b"multi_a" { return Some((Leaf::MultiA, multisig(ctx, body, 999)?)); }
+    let (value, tail) = word(body);
+    let rest = expect(tail, b')')?;
+    if name == b"after" || name == b"older" {
+        if number(value)? > 0x7fff_ffff { return None; }
+        return Some((Leaf::Time, rest));
+    }
+    if name == b"pk" || name == b"pk_k" {
+        key(ctx, value)?;
+        return Some((Leaf::PkK, rest));
+    }
+    if name == b"pkh" || name == b"pk_h" {
+        key(ctx, value)?;
+        return Some((Leaf::PkH, rest));
+    }
+    let size = if name == b"sha256" || name == b"hash256" {
+        64
+    } else if name == b"ripemd160" || name == b"hash160" {
+        40
+    } else {
+        return None;
+    };
+    if value.len() != size { return None; }
+    for &digit in value { nibble(digit)?; }
+    Some((Leaf::Hash, rest))
+}

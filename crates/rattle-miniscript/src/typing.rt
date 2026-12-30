@@ -1,0 +1,41 @@
+//! Evaluate the lowered program, with the last child on top of the type stack.
+use crate::{Context, Op, Token, Ty, rules};
+
+ghost { use Rattle.rattle_miniscript.specs.Program as program };
+
+fn apply(ctx: Context, op: Op, stack: &mut Vec<Ty>) -> Option<()>
+    ensures {
+        elim result [
+          | None ↦ program.step ctx op stack.old ≡ None
+          | Some _ ↦ program.step ctx op stack.old ≡ Some stack.new
+        ]
+    }
+{
+    let ty = match op {
+        Op::Syntax => return Some(()),
+        Op::Atom(kind) => rules::leaf(ctx, kind)?,
+        Op::Wrap(kind) => rules::unary(ctx, kind, stack.pop()?)?,
+        Op::Pair(kind) => {
+            let y = stack.pop()?;
+            rules::binary(kind, stack.pop()?, y)?
+        }
+        Op::AndOr => {
+            let z = stack.pop()?;
+            let y = stack.pop()?;
+            rules::andor(stack.pop()?, y, z)?
+        }
+    };
+    stack.push(ty);
+    Some(())
+}
+
+pub(crate) fn infer(ctx: Context, code: &[Token]) -> Option<Ty>
+    ensures { result ≡ program.run ctx code.now [] }
+{
+    let mut stack = Vec::new();
+    for token in code {
+        apply(ctx, token.op, &mut stack)?;
+    }
+    if stack.len() != 1 { return None; }
+    stack.pop()
+}

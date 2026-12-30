@@ -65,7 +65,7 @@ pub(crate) fn unary(ctx: Context, kind: Unary, x: Ty) -> Option<Ty>
         Unary::Check => same(x.base, Base::K).then_some(ty(Base::B, false, x.o, x.n, x.d, true)),
         // MINIMALIF is a consensus rule only under Tapscript.
         Unary::DupIf => (same(x.base, Base::V) & x.z)
-            .then_some(ty(Base::B, false, true, true, true, false)),
+            .then_some(ty(Base::B, false, true, true, true, tap(ctx))),
         Unary::Verify => b.then_some(ty(Base::V, x.z, x.o, x.n, false, false)),
         Unary::NonZero => (b & x.n).then_some(ty(Base::B, false, x.o, true, true, x.u)),
         Unary::ZeroNotEqual => b.then_some(ty(Base::B, x.z, x.o, x.n, x.d, true)),

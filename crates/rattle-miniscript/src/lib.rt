@@ -1,5 +1,12 @@
 #![total]
 
+mod literal;
+mod rules;
+mod syntax;
+mod typing;
+
+ghost { use Rattle.rattle_miniscript.specs.Program as program };
+
 /// BIP 379 specifies SegWit v0 and Tap. Legacy uses the pre-SegWit
 /// key forms and does not have consensus MINIMALIF.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -81,12 +88,11 @@ impl Miniscript {
     }
 }
 
-#[cfg(test)]
-mod tests;
-
-mod rules;
-
-ghost { use Rattle.rattle_miniscript.specs.Program as program };
+fn same_bytes(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ true → left.now ≡ right.now }
+{
+    left == right
+}
 
 /// Parse a complete fragment. A descriptor script must additionally have a B root.
 pub fn parse(ctx: Context, text: &[u8]) -> Option<Miniscript>
@@ -97,7 +103,11 @@ pub fn parse(ctx: Context, text: &[u8]) -> Option<Miniscript>
         ]
     }
 {
-    None
+    let code = syntax::lower(ctx, text)?;
+    let ty = typing::infer(ctx, code.as_slice())?;
+    let m = Miniscript { ctx, code, ty };
+    if !same_bytes(print(&m).as_slice(), text) { return None; }
+    Some(m)
 }
 
 /// Reproduce the accepted spelling without normalizing aliases or hex case.
@@ -108,5 +118,12 @@ pub fn print(m: &Miniscript) -> Vec<u8>
         → program.Typed m.now.ctx result m.now
     }
 {
-    Vec::new()
+    let mut out = Vec::new();
+    for token in m.code.as_slice() {
+        out.extend_from_bytes(token.text.as_slice());
+    }
+    out
 }
+
+#[cfg(test)]
+mod tests;

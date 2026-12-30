@@ -25,7 +25,9 @@ and [Trezor notice](vectors/hd/TREZOR-LICENSE).
 
 Each library target sets its own visibility because
 [Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
-Only BDK can import Miniscript and Chain from another package. BDK and
+Only BDK can import Chain from another package. BDK and
+[`//differential/miniscript`](differential/miniscript/BUILD.bazel) import
+`rattle_miniscript`. BDK and
 [`//differential/psbt`](differential/psbt/BUILD.bazel) import `rattle_psbt`
 directly. BDK, [`//differential/fees`](differential/fees/BUILD.bazel)
 and [`//differential/coinselect`](differential/coinselect/BUILD.bazel)
@@ -374,6 +376,31 @@ covers the payments. A conflict returns `InvalidRequest`.
 
 See [M3.T04](tasks/M3.T04.md) for examples and the limits of the
 replacement fee check.
+
+## Miniscript fragments
+
+Pass ASCII bytes and an explicit `Context` to
+[`parse`](crates/rattle-miniscript/src/lib.rt). The returned fragment
+exposes its base type and the five correctness properties. `print`
+preserves the input spelling, including aliases, wrapper groups and hex
+case. Callers can inspect subexpressions of all four base types. Only
+a B fragment can be a complete script.
+
+| Context | Public keys | Multisig | Type of `dv:older(144)` |
+|---|---|---|---|
+| `Legacy` | Compressed or uncompressed SEC | `multi` | Bond |
+| `SegwitV0` | Compressed SEC | `multi` | Bond |
+| `Tap` | X-only or compressed SEC | `multi_a` | Bondu |
+
+Legacy extends the two BIP 379 contexts. Tapscript enforces MINIMALIF,
+so `thresh(1,dv:older(144),a:0)` type checks only there. The
+[oracle review](docs/miniscript-oracle.md) explains how the tests
+distinguish this rule from rust-miniscript 13.2.0.
+
+Use resolved public keys. The parser checks fragment structure, operands
+and types. It does not establish descriptor sanity, compatible timelocks,
+script budgets, non-malleability or spendability. See
+[M4.T01](tasks/M4.T01.md) for proof and test coverage.
 
 ## Proof limits
 

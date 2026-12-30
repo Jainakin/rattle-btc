@@ -1,0 +1,181 @@
+//! A pending frame belongs to one unmatched opening parenthesis.
+//! Each pass consumes a fragment head or the delimiter after a child.
+use crate::{Binary, Context, Leaf, Op, Token, Unary};
+use crate::literal::{atom, expect, number, word};
+
+#[derive(Clone, Copy)]
+enum Group {
+    Pair(Binary),
+    AndOr,
+    AndN,
+    Thresh(usize),
+}
+
+#[derive(Drop)]
+struct Frame {
+    group: Group,
+    wrappers: Vec<u8>,
+    count: usize,
+}
+
+fn group(name: &[u8]) -> Option<Group> {
+    if name == b"andor" { return Some(Group::AndOr); }
+    if name == b"and_n" { return Some(Group::AndN); }
+    if name == b"and_v" { return Some(Group::Pair(Binary::AndV)); }
+    if name == b"and_b" { return Some(Group::Pair(Binary::AndB)); }
+    if name == b"or_b" { return Some(Group::Pair(Binary::OrB)); }
+    if name == b"or_c" { return Some(Group::Pair(Binary::OrC)); }
+    if name == b"or_d" { return Some(Group::Pair(Binary::OrD)); }
+    if name == b"or_i" { return Some(Group::Pair(Binary::OrI)); }
+    None
+}
+
+fn emit(code: &mut Vec<Token>, op: Op) {
+    code.push(Token { text: Vec::new(), op });
+}
+
+// Only lexemes consumed from the original text contribute to print().
+fn record(code: &mut Vec<Token>, bytes: &[u8], rest: &[u8], op: Op) -> Option<()> {
+    let used = bytes.len().checked_sub(rest.len())?;
+    let (text, _) = bytes.split_at_checked(used)?;
+    code.push(Token { text: text.to_vec(), op });
+    Some(())
+}
+
+// Apply the innermost wrapper first. The left branch of l: has already
+// been emitted before the child. The right branch of u: follows it.
+fn wrap(code: &mut Vec<Token>, wrappers: &[u8]) -> Option<()> {
+    for i in 0..wrappers.len() {
+        let op = match wrappers[wrappers.len() - 1 - i] {
+            b'a' => Op::Wrap(Unary::Alt),
+            b's' => Op::Wrap(Unary::Swap),
+            b'c' => Op::Wrap(Unary::Check),
+            b'd' => Op::Wrap(Unary::DupIf),
+            b'v' => Op::Wrap(Unary::Verify),
+            b'j' => Op::Wrap(Unary::NonZero),
+            b'n' => Op::Wrap(Unary::ZeroNotEqual),
+            b'l' => Op::Pair(Binary::OrI),
+            b'u' => {
+                emit(code, Op::Atom(Leaf::Zero));
+                Op::Pair(Binary::OrI)
+            }
+            b't' => {
+                emit(code, Op::Atom(Leaf::One));
+                Op::Pair(Binary::AndV)
+            }
+            _ => return None,
+        };
+        emit(code, op);
+    }
+    Some(())
+}
+
+fn head<'a>(
+    ctx: Context, text: &'a [u8], code: &mut Vec<Token>,
+) -> Option<(&'a [u8], Option<Frame>)> {
+    let (prefix, tail) = word(text);
+    if prefix.is_empty() { return None; }
+    let (wrappers, name, tail) = if let Some(rest) = expect(tail, b':') {
+        for &c in prefix {
+            if c == b'l' { emit(code, Op::Atom(Leaf::Zero)); }
+        }
+        let (name, tail) = word(rest);
+        (prefix, name, tail)
+    } else {
+        let empty: &[u8] = &[];
+        (empty, prefix, tail)
+    };
+    let (kind, rest) = if name == b"0" {
+        (Leaf::Zero, tail)
+    } else if name == b"1" {
+        (Leaf::One, tail)
+    } else {
+        let body = expect(tail, b'(')?;
+        let (form, content) = if name == b"thresh" {
+            let (digits, tail) = word(body);
+            (Some(Group::Thresh(number(digits)?)), expect(tail, b',')?)
+        } else {
+            (group(name), body)
+        };
+        if let Some(group) = form {
+            record(code, text, content, Op::Syntax)?;
+            let frame = Frame { group, wrappers: wrappers.to_vec(), count: 0 };
+            return Some((content, Some(frame)));
+        }
+        atom(ctx, name, body)?
+    };
+    record(code, text, rest, Op::Atom(kind))?;
+    if name == b"pk" || name == b"pkh" { emit(code, Op::Wrap(Unary::Check)); }
+    wrap(code, wrappers)?;
+    Some((rest, None))
+}
+
+// A threshold consumes one Bdu then Wdu children. Fold each child on
+// arrival so that no count from the wire is used for an allocation.
+fn finish(code: &mut Vec<Token>, group: Group, count: usize) -> Option<Op> {
+    match group {
+        Group::Pair(kind) => {
+            if count != 2 { return None; }
+            Some(Op::Pair(kind))
+        }
+        Group::AndOr => {
+            if count != 3 { return None; }
+            Some(Op::AndOr)
+        }
+        Group::AndN => {
+            if count != 2 { return None; }
+            emit(code, Op::Atom(Leaf::Zero));
+            Some(Op::AndOr)
+        }
+        Group::Thresh(k) => {
+            if count < k { return None; }
+            Some(Op::Syntax)
+        }
+    }
+}
+
+pub(crate) fn lower(ctx: Context, text: &[u8]) -> Option<Vec<Token>> {
+    let mut code = Vec::new();
+    let mut pending = Vec::<Frame>::new();
+    let mut rest = text;
+    let mut child = true;
+    for _step in text {
+        if child {
+            let (tail, frame) = head(ctx, rest, &mut code)?;
+            rest = tail;
+            if let Some(frame) = frame {
+                pending.push(frame);
+            } else {
+                child = false;
+            }
+        } else {
+            let mut frame = pending.pop()?;
+            frame.count = frame.count.checked_add(1)?;
+            if let Group::Thresh(_) = frame.group {
+                if frame.count == 1 {
+                    emit(&mut code, Op::Wrap(Unary::ThreshStart));
+                } else {
+                    emit(&mut code, Op::Pair(Binary::ThreshAdd));
+                }
+            }
+            let (delimiter, tail) = rest.split_first()?;
+            if *delimiter == b',' {
+                record(&mut code, rest, tail, Op::Syntax)?;
+                pending.push(frame);
+                child = true;
+            } else if *delimiter == b')' {
+                let op = finish(&mut code, frame.group, frame.count)?;
+                record(&mut code, rest, tail, op)?;
+                wrap(&mut code, frame.wrappers.as_slice())?;
+            } else {
+                return None;
+            }
+            rest = tail;
+        }
+        if rest.is_empty() {
+            if child || !pending.is_empty() { return None; }
+            return Some(code);
+        }
+    }
+    None
+}
