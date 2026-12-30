@@ -1,11 +1,11 @@
 # Existing Rattle libraries
 
-**M0.T03 · 29 December 2026 · Proposed decisions for checkpoint 1**
+**M0.T03 · 29 December 2026 · Approved at [checkpoint 1](../telemetry/decisions.jsonl#L13)**
 
-Propose **MIT** for new project code, subject to Hardik's approval. Keep the
-project usable under the same permissive terms as [Bitcoin Core][core]. Retain
-the copyright and permission notices required by the [MIT license][mit] when
-distributing covered code. This review adds no dependency or license grant.
+The [MIT license](../LICENSE) covers new project code, on the same permissive
+terms as [Bitcoin Core][core]. Retain the copyright and permission notices
+required by the [MIT license][mit] when distributing covered code. The
+review itself adds no dependency.
 
 Write independent implementations from the standards for the seven
 GPL-3.0-only libraries. Do not copy their implementations or proofs.

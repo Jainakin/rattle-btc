@@ -8,9 +8,10 @@ See [PLAN.md](PLAN.md) for milestones and [AGENTS.md](AGENTS.md) for the workflo
 
 ## Crate boundaries
 
-The six library roots declare `#![total]` and expose no functions yet.
-Bazel enforces the dependency graph. Implementation starts after
-checkpoint 1. The [MIT proposal](docs/library-audit.md) awaits approval.
+All six library roots declare `#![total]`. Bazel enforces the dependency
+graph. The [MIT license](LICENSE) covers new project code. Third-party
+materials retain their [own terms](docs/library-audit.md), including the
+[Bitcoin Core notice](vectors/compact-size/COPYING) for test vectors.
 
 | Package and target | Owns | Direct workspace dependencies |
 |---|---|---|

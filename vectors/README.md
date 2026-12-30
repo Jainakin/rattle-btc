@@ -11,7 +11,7 @@ cited reference independently of the implementation under test.
 at `361336edc54e2215eb48f2f0bbd8974327817145` supplies the
 [serialization tests][tests] and [single-byte rule][write]. The
 [MIT notice](compact-size/COPYING) is a copy of [Core's COPYING][license]
-for this set. The project license is pending.
+for this set. The [project license](../LICENSE) applies to new project code.
 
 The [differential test](../differential/tests/compact_size.rs) reads raw
 bytes with no text encoding or newline. It compares the entire Rattle
