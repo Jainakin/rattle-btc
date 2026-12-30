@@ -1,0 +1,291 @@
+//! BIP371 field framing for both PSBT versions. Import checks wire shapes.
+//! The Updater also checks x-only keys and excludes BIP341's annex prefix.
+
+use crate::update::origin;
+use crate::{Psbt, Scope};
+use rattle_bitcoin::{PublicKey, encode_compact_size, read_count, read_var_bytes};
+
+ghost { use Rattle.rattle_psbt.specs.Tap as tap };
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+
+fn derivation(data: &[u8], value: &[u8]) -> bool
+    ensures { result ≡ true → (length data.now ≡ 32) × (5 ≤ length value.now) }
+{
+    let Some((count, rest)) = read_count(value) else { return false; };
+    data.len() == 32 && rest.len() >= 32 * count + 4 && rest.len() % 4 == 0
+}
+
+fn control_key(control: &[u8], version: u8) -> Option<[u8; 32]>
+    ensures bounds {
+        elim result [
+          | Some _ ↦ (33 ≤ length control.now) × (length control.now ≤ 4129)
+            × ((length control.now - 33) % 32 ≡ 0)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if control.len() < 33 || control.len() > 33 + 32 * 128 || (control.len() - 33) % 32 != 0 {
+        return None;
+    }
+    let (header, rest) = control.split_first()?;
+    if *header & 0xfe != version {
+        return None;
+    }
+    Some(*rest.split_first_chunk::<32>()?.0)
+}
+
+// A deeper first leaf means that this node has two complete children.
+// The right child starts at the first tuple the left child did not consume.
+fn subtree(bytes: &[u8], level: usize, updating: bool) -> Option<&[u8]>
+    ensures progress {
+        elim result [
+          | Some rest ↦ (level ≤ 128) × (length rest.now + 3 ≤ length bytes.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (header, body) = bytes.split_first_chunk::<2>()?;
+    let depth = header[0] as usize;
+    if depth > 128 || depth < level {
+        return None;
+    }
+    if depth == level {
+        let version = header[1];
+        if version % 2 != 0 || (updating && version == 0x50) {
+            return None;
+        }
+        return Some(read_var_bytes(body)?.1);
+    }
+    let right = subtree(bytes, level + 1, updating)?;
+    subtree(right, level + 1, updating)
+}
+
+fn valid_tree(bytes: &[u8], updating: bool) -> bool
+    ensures { result ≡ true → 3 ≤ length bytes.now }
+{
+    let Some(rest) = subtree(bytes, 0, updating) else { return false; };
+    rest.is_empty()
+}
+
+pub(crate) fn input(kind: u64, data: &[u8], value: &[u8]) -> bool {
+    let signature = value.len() == 64 || value.len() == 65;
+    match kind {
+        0x13 => data.is_empty() && signature,
+        0x14 => data.len() == 64 && signature,
+        0x15 => {
+            let Some(version) = value.last() else { return false; };
+            control_key(data, *version).is_some()
+        },
+        0x16 => derivation(data, value),
+        0x17 => data.is_empty() && value.len() == 32,
+        0x18 => data.is_empty() && value.len() == 32,
+        _ => false,
+    }
+}
+
+pub(crate) fn output(kind: u64, data: &[u8], value: &[u8]) -> bool {
+    match kind {
+        0x05 => data.is_empty() && value.len() == 32,
+        0x06 => data.is_empty() && valid_tree(value, false),
+        0x07 => derivation(data, value),
+        _ => false,
+    }
+}
+
+fn tagged(tag: u8, data: &[u8]) -> Vec<u8>
+    ensures { result ≡ tag ∷ data.now }
+{
+    let mut key = Vec::from([tag]);
+    key.extend_from_bytes(data);
+    key
+}
+
+fn derivation_value(leaves: &[[u8; 32]], fingerprint: [u8; 4], path: &[u32]) -> Option<Vec<u8>>
+    ensures bytes {
+        elim result [
+          | Some b ↦ b ≡ tap.derivation leaves.now fingerprint path.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    if leaves.len() > 33_554_432 / 32 {
+        return None;
+    }
+    let mut bytes = encode_compact_size(leaves.len() as u64);
+    let hashes = leaves.as_flattened();
+    let source = origin(fingerprint, path)?;
+    if source.len() > 33_554_432 || bytes.len() + hashes.len() + source.len() > 33_554_432 {
+        return None;
+    }
+    bytes.extend_from_bytes(hashes);
+    bytes.extend_from_bytes(source.as_slice());
+    Some(bytes)
+}
+
+impl Psbt {
+    pub fn set_tap_internal_key(&mut self, scope: Scope, key: [u8; 32]) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        if PublicKey::from_x_only(key).is_none() {
+            return false;
+        }
+        let tag = match scope {
+            Scope::Input(_) => 0x17,
+            Scope::Output(_) => 0x05,
+        };
+        self.put(scope, &[tag], &key)
+    }
+
+    pub fn set_tap_merkle_root(&mut self, index: usize, root: [u8; 32]) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        self.put(Scope::Input(index), &[0x18], &root)
+    }
+
+    /// Check the control block's shape and leaf version. The spending
+    /// output's commitment is a separate check.
+    pub fn set_tap_leaf_script(&mut self, index: usize, control: &[u8], script: &[u8], version: u8) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        let Some(internal) = control_key(control, version) else { return false; };
+        if script.len() >= 33_554_432 || version == 0x50 || PublicKey::from_x_only(internal).is_none() {
+            return false;
+        }
+        let key = tagged(0x15, control);
+        let mut value = script.to_vec();
+        value.push(version);
+        self.put(Scope::Input(index), key.as_slice(), value.as_slice())
+    }
+
+    /// BIP371 depth-first tuples of depth, version and CompactSize-prefixed script.
+    pub fn set_tap_tree(&mut self, index: usize, tree: &[u8]) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        if tree.len() > 33_554_432 || !valid_tree(tree, true) {
+            return false;
+        }
+        self.put(Scope::Output(index), &[0x06], tree)
+    }
+
+    /// Retain the supplied order of the leaf hashes. An internal key has none.
+    pub fn set_tap_derivation(
+        &mut self, scope: Scope, key: [u8; 32], leaves: &[[u8; 32]], fingerprint: [u8; 4], path: &[u32],
+    ) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        if PublicKey::from_x_only(key).is_none() {
+            return false;
+        }
+        let tag = match scope {
+            Scope::Input(_) => 0x16,
+            Scope::Output(_) => 0x07,
+        };
+        let Some(value) = derivation_value(leaves, fingerprint, path) else { return false; };
+        self.put(scope, tagged(tag, &key).as_slice(), value.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Pair, Psbt, Scope, decode_base64};
+
+    // Public internal key from BIP371's first valid key-path example.
+    const KEY: [u8; 32] = [
+        0xfe, 0x34, 0x90, 0x64, 0xc9, 0x8d, 0x6e, 0x2a, 0x85, 0x3f, 0xa3, 0xc9, 0xb1, 0x2b, 0xd8, 0xb3,
+        0x04, 0xa1, 0x9c, 0x19, 0x5c, 0x60, 0xef, 0xa7, 0xee, 0x23, 0x93, 0x04, 0x6d, 0x3f, 0xa2, 0x32,
+    ];
+
+    fn sample() -> Option<Psbt> {
+        // One synthetic input and one output with empty maps.
+        let bytes = decode_base64(b"cHNidP8BAD0CAAAAARERERERERERERERERERERERERERERERERERERERERERAAAAAAD/////AQEAAAAAAAAAAVEAAAAAAAAA")?;
+        Psbt::decode(bytes.as_slice())
+    }
+
+    #[test]
+    fn tap_tree_needs_two_complete_children_in_depth_first_order() -> u8 {
+        let Some(mut psbt) = sample() else { return 1; };
+        if psbt.set_tap_tree(0, &[]) || psbt.set_tap_tree(0, &[1, 0xc0, 0])
+            || psbt.set_tap_tree(0, &[0, 0xc0, 0, 0, 0xc0, 0])
+            || psbt.set_tap_tree(0, &[2, 0xc0, 0, 1, 0xc0, 0, 2, 0xc0, 0])
+            || psbt.set_tap_tree(0, &[0, 0xc0, 0xfd, 0, 0])
+            || psbt.set_tap_tree(0, &[0, 0xc0, 2, 0x51])
+            || psbt.set_tap_tree(0, &[0, 0xc1, 0])
+        {
+            return 2;
+        }
+        let tree = [2, 0xc0, 1, 0x51, 2, 0xc2, 0, 1, 0xc0, 0];
+        if !psbt.set_tap_tree(0, &tree) { return 3; }
+        let Some(map) = psbt.outputs.as_slice().first() else { return 4; };
+        if map.get(&[6]) != Some(tree.as_slice()) { return 5; }
+        0
+    }
+
+    #[test]
+    fn reserved_leaf_versions_are_only_imported() -> u8 {
+        let Some(mut psbt) = sample() else { return 1; };
+        let tree = [1, 0xc0, 0, 1, 0x50, 0];
+        let mut control = Vec::from([0x51]);
+        control.extend_from_bytes(&KEY);
+        if psbt.set_tap_tree(0, &tree) || psbt.set_tap_leaf_script(0, control.as_slice(), &[], 0x50) {
+            return 2;
+        }
+        let Some(map) = psbt.outputs.as_mut_slice().get_mut(0) else { return 3; };
+        map.pairs.push(Pair { key: Vec::from([6]), value: tree.to_vec() });
+        let Some(map) = psbt.inputs.as_mut_slice().get_mut(0) else { return 4; };
+        let mut key = Vec::from([0x15]);
+        key.extend_from_bytes(control.as_slice());
+        map.pairs.push(Pair { key, value: Vec::from([0x50]) });
+        let Some(wire) = psbt.encode() else { return 5; };
+        if Psbt::decode(wire.as_slice()).is_none() { return 6; }
+        0
+    }
+
+    #[test]
+    fn control_path_checks_version_and_depth() -> u8 {
+        let Some(mut psbt) = sample() else { return 1; };
+        let mut control = Vec::from([0xc1]);
+        control.extend_from_bytes(&KEY);
+        if psbt.set_tap_leaf_script(0, control.as_slice(), &[], 0xc2)
+            || psbt.set_tap_leaf_script(0, control.as_slice(), &[], 0xc1)
+            || !psbt.set_tap_leaf_script(0, control.as_slice(), &[], 0xc0)
+        {
+            return 2;
+        }
+        control.extend_from_bytes(&[0; 4096]);
+        if !psbt.set_tap_leaf_script(0, control.as_slice(), &[0x51], 0xc0) { return 3; }
+        control.extend_from_bytes(&[0; 32]);
+        if psbt.set_tap_leaf_script(0, control.as_slice(), &[0x51], 0xc0) { return 4; }
+        0
+    }
+
+    #[test]
+    fn derivations_keep_hash_order_and_little_endian_indices() -> u8 {
+        let Some(mut psbt) = sample() else { return 1; };
+        let scope = Scope::Input(0);
+        if !psbt.set_tap_merkle_root(0, [0xff; 32])
+            || psbt.set_tap_internal_key(scope, [0xff; 32])
+            || psbt.set_tap_derivation(scope, [0xff; 32], &[], [0; 4], &[])
+            || !psbt.set_tap_derivation(scope, KEY, &[[9; 32], [3; 32]], [1, 2, 3, 4], &[0x80000007])
+        {
+            return 2;
+        }
+        let mut key = Vec::from([0x16]);
+        key.extend_from_bytes(&KEY);
+        let mut expected = Vec::from([2]);
+        expected.extend_from_bytes(&[9; 32]);
+        expected.extend_from_bytes(&[3; 32]);
+        expected.extend_from_bytes(&[1, 2, 3, 4, 7, 0, 0, 0x80]);
+        let Some(map) = psbt.inputs.as_slice().first() else { return 3; };
+        if map.get(key.as_slice()) != Some(expected.as_slice())
+            || map.get(&[0x18]) != Some([0xff; 32].as_slice())
+        {
+            return 4;
+        }
+        0
+    }
+}

@@ -1,0 +1,183 @@
+//! BIP174 funding data is checked against the outpoint in either PSBT version.
+
+use crate::{Map, Psbt, Scope};
+use crate::wire::same_wire;
+use rattle_bitcoin::{OutPoint, Transaction, TxIn, TxOut, Txid, decode_u32};
+
+ghost { use Rattle.rattle_psbt.specs.Funding as funds };
+ghost { use Rattle.rattle_psbt.specs.Update as edit };
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+
+fn reference(input: &Map, index: usize, legacy: Option<&[TxIn]>) -> Option<OutPoint>
+    ensures previous_output {
+        elim result [
+          | Some point ↦ elim legacy [
+              | Some inputs ↦ funds.v0 inputs.now index ≡ Some point
+              | None ↦ funds.V2 input.now point
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    if let Some(inputs) = legacy {
+        return Some(inputs.get(index)?.previous_output);
+    }
+    let id = *input.get(&[0x0e])?.as_array::<32>()?;
+    let vout = decode_u32(input.get(&[0x0f])?)?;
+    Some(OutPoint::new(Txid::from_internal(id), vout))
+}
+
+fn matches(tx: &Transaction, point: OutPoint, input: &Map) -> bool
+    ensures outpoint { result ≡ true → funds.Spends tx.now point }
+    ensures witness {
+        result ≡ true → (edit.lookup [ 1 ] input.now.pairs ≡ None)
+            ⊎ (edit.lookup [ 1 ] input.now.pairs ≡ funds.selected tx.now point)
+    }
+{
+    let Some(output) = tx.outputs.as_slice().get(point.vout() as usize) else { return false; };
+    let Some(id) = tx.txid() else { return false; };
+    if !same_wire(&id.to_internal(), &id.to_internal()) { return false; }
+    if let Some(witness) = input.get(&[1]) {
+        let Some(bytes) = output.encode() else { return false; };
+        return same_wire(bytes.as_slice(), witness);
+    }
+    true
+}
+
+fn valid_inputs(inputs: &[Map], legacy: Option<&[TxIn]>) -> bool {
+    for index in 0..inputs.len() {
+        let input = &inputs[index];
+        if let Some(raw) = input.get(&[0]) {
+            let Some(point) = reference(input, index, legacy) else { return false; };
+            let Some(tx) = Transaction::decode(raw) else { return false; };
+            if !matches(&tx, point, input) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub(crate) fn valid(psbt: &Psbt, version: u32) -> bool {
+    if version == 0 {
+        let Some(raw) = psbt.global.get(&[0]) else { return false; };
+        let Some(tx) = Transaction::decode_legacy(raw) else { return false; };
+        return valid_inputs(psbt.inputs.as_slice(), Some(tx.inputs.as_slice()));
+    }
+    version == 2 && valid_inputs(psbt.inputs.as_slice(), None)
+}
+
+impl Psbt {
+    /// Keep the full previous transaction, including witness data. Only the
+    /// stripped serialization contributes to the referenced txid.
+    pub fn set_non_witness_utxo(&mut self, index: usize, tx: &Transaction) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        let Some(bytes) = tx.encode(true) else { return false; };
+        self.put(Scope::Input(index), &[0], bytes.as_slice())
+    }
+
+    /// The amount and script must agree with any full transaction on file.
+    pub fn set_witness_utxo(&mut self, index: usize, output: &TxOut) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        let Some(bytes) = output.encode() else { return false; };
+        self.put(Scope::Input(index), &[1], bytes.as_slice())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Psbt;
+    use rattle_bitcoin::{
+        AbsoluteLockTime, Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version,
+    };
+
+    // Python hashlib SHA256d of the fixture below, without and with its witness.
+    const TXID: [u8; 32] = [
+        0x6e, 0x2b, 0x14, 0x06, 0xc2, 0xed, 0x8a, 0xf8, 0x15, 0x13, 0xc2, 0x65, 0x5e, 0xc3, 0xd8, 0x2c,
+        0x79, 0x5a, 0x34, 0x86, 0xf3, 0x25, 0xab, 0xa8, 0x2a, 0x38, 0x7d, 0x41, 0x9f, 0xfa, 0x80, 0xdb,
+    ];
+    const WTXID: [u8; 32] = [
+        0xbe, 0x18, 0x4c, 0xa4, 0xf6, 0x0b, 0x0b, 0x69, 0x0b, 0x8d, 0xc3, 0x43, 0x5b, 0x84, 0xb4, 0x17,
+        0xcc, 0x75, 0xe8, 0x36, 0x78, 0x73, 0x75, 0x94, 0xeb, 0x35, 0x46, 0xfc, 0x17, 0xb5, 0x27, 0xaf,
+    ];
+
+    fn transaction(id: [u8; 32], vout: u32) -> Transaction {
+        let input = TxIn {
+            previous_output: OutPoint::new(Txid::from_internal(id), vout),
+            script_sig: Vec::new(),
+            sequence: Sequence::from_consensus(u32::MAX),
+            witness: Vec::new(),
+        };
+        Transaction {
+            version: Version::from_consensus(2),
+            inputs: Vec::from([input]),
+            outputs: Vec::new(),
+            lock_time: AbsoluteLockTime::from_consensus(0),
+        }
+    }
+
+    fn payment(byte: u8) -> TxOut {
+        let mut script_pubkey = Vec::from([0, 20]);
+        script_pubkey.extend_from_bytes(&[byte; 20]);
+        TxOut { value: Amount::from_sat(2).unwrap(), script_pubkey }
+    }
+
+    fn previous() -> Option<Transaction> {
+        let mut tx = transaction([0; 32], u32::MAX);
+        let input = tx.inputs.as_mut_slice().get_mut(0)?;
+        input.script_sig = Vec::from([1, 1]);
+        input.witness.push(Vec::from([0; 32]));
+        tx.outputs.push(TxOut {
+            value: Amount::from_sat(1).unwrap(), script_pubkey: Vec::from([0x51]),
+        });
+        tx.outputs.push(payment(0x31));
+        Some(tx)
+    }
+
+    fn spend(v2: bool, id: [u8; 32], vout: u32) -> Option<Psbt> {
+        let tx = transaction(id, vout);
+        if v2 { Psbt::create_v2(&tx) } else { Psbt::create_v0(&tx) }
+    }
+
+    #[test]
+    fn full_transaction_uses_stripped_id_and_selected_output() -> u8 {
+        let Some(prev) = previous() else { return 1; };
+        for case in 0..2 {
+            let v2 = case == 1;
+            let Some(mut valid) = spend(v2, TXID, 1) else { return 2; };
+            if !valid.set_non_witness_utxo(0, &prev)
+                || valid.set_witness_utxo(0, &payment(0x32))
+                || !valid.set_witness_utxo(0, &payment(0x31))
+            {
+                return 3;
+            }
+            let Some(bytes) = valid.encode() else { return 4; };
+            let Some(mut parsed) = Psbt::decode(bytes.as_slice()) else { return 5; };
+            // A public map edit can invalidate the txid after parsing.
+            let Some(input) = parsed.inputs.as_mut_slice().get_mut(0) else { return 6; };
+            for pair in input.pairs.as_mut_slice() {
+                if pair.key.as_slice() == &[0] {
+                    let Some(version) = pair.value.as_mut_slice().get_mut(0) else { return 7; };
+                    *version = 1;
+                }
+            }
+            if parsed.encode().is_some() || parsed.set_sighash_type(0, 1) { return 8; }
+            let Some(mut wrong_id) = spend(v2, WTXID, 1) else { return 9; };
+            let Some(mut past_end) = spend(v2, TXID, 2) else { return 10; };
+            if wrong_id.set_non_witness_utxo(0, &prev) || past_end.set_non_witness_utxo(0, &prev) {
+                return 11;
+            }
+            let Some(mut witness_first) = spend(v2, TXID, 1) else { return 12; };
+            if !witness_first.set_witness_utxo(0, &payment(0x32)) { return 13; }
+            let Some(before) = witness_first.encode() else { return 14; };
+            if witness_first.set_non_witness_utxo(0, &prev) || witness_first.encode() != Some(before) {
+                return 15;
+            }
+        }
+        0
+    }
+}

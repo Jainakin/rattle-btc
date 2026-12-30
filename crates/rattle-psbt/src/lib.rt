@@ -1,28 +1,39 @@
 #![total]
 
 mod base64;
+mod creator;
 mod fields;
+mod funding;
+mod tap;
+mod update;
 mod unique;
 mod wire;
 
 pub use base64::{decode_base64, encode_base64};
 
+/// Input and output maps have different key namespaces.
+#[derive(Clone, Copy)]
+pub enum Scope {
+    Input(usize),
+    Output(usize),
+}
+
 /// The full key includes the CompactSize type and any key data.
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct Pair {
     pub key: Vec<u8>,
     pub value: Vec<u8>,
 }
 
 /// Pairs retain their wire order, including unknown and proprietary entries.
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct Map {
     pub pairs: Vec<Pair>,
 }
 
 /// The global map owns the version and transaction layout. Encoding validates
 /// those fields against the input and output maps after any edits.
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct Psbt {
     pub global: Map,
     pub inputs: Vec<Map>,

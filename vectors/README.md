@@ -675,3 +675,34 @@ Python's standard `base64.b64encode` supplied the expected strings for those exa
 
 The AnTT contracts specify the exact encoding, the input limits and the relationship
 between the two lengths. Decoder rejection and round trips are tested.
+
+## PSBT Creator and Updater
+
+[bip371.csv](psbt/bip371.csv) contains all 17 Base64 strings from
+[BIP371][psbt371] at bitcoin/bips commit
+`3410119719cea7e2f5703393719aa7e907b9da4c` under
+[BSD-2-Clause](BIP-NOTICES). Each row gives the source line and verdict.
+Python checked the decoded bytes against the adjacent hex. The comparison
+ignored a stray `<` before the hex on lines 173, 177 and 181.
+Six PSBTs must round-trip as binary and Base64. Eleven must fail.
+
+[The Rust tests](../differential/tests/psbt_update.rs) rebuild the four
+unsigned BIP371 examples and [BIP174][psbt174] lines 775, 798 and 803.
+They start with the unsigned transaction and add each field in the
+published order. The two signed BIP371 examples only test the codec.
+For [BIP370][psbt370] line 406, the tests reconstruct the transaction
+with a final sequence and zero lock time. They add an explicit zero
+fallback lock time after the transaction version in the expected PSBT.
+Setting the sequence on line 410 to `0xfffffffe` must yield line 414.
+
+The generated cases use rust-bitcoin's [CompactSize codecs][psbt-compact]
+and [SHA-256d][psbt-sha256d]. They independently hash a previous
+transaction with and without witness data. Only the stripped digest in
+wire order can identify its outputs. Both versions reject out-of-range
+indices and conflicting UTXO amounts or scripts at import and update.
+The derivation tests use the first internal key in the
+[BIP341 wallet vectors](taproot/keys.csv) and the internal key from
+BIP371 line 216. They check exact path bytes and leaf hash order.
+
+[psbt371]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0371.mediawiki#L163-L236
+[psbt-sha256d]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/hashes/src/sha256d/mod.rs

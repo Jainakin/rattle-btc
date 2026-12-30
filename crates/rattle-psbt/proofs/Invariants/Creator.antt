@@ -1,0 +1,23 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Creator {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Creator use input, output
+from native.List use length
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub creator-input_maps : given.creator-input_maps-given
+creator-input_maps = record {
+    loop-item = λ now.
+        (length now.maps + length now.item-iterator ≡ length now.inputs.now)
+        × (foldl (input now.v2) now.maps now.item-iterator ≡ foldl (input now.v2) [] now.inputs.now);
+}
+
+abbrev pub creator-output_maps : given.creator-output_maps-given
+creator-output_maps = record {
+    loop-item = λ now.
+        (length now.maps + length now.item-iterator ≡ length now.outputs.now)
+        × (foldl (output now.v2) now.maps now.item-iterator ≡ foldl (output now.v2) [] now.outputs.now);
+}

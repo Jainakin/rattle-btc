@@ -1,0 +1,32 @@
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_bitcoin.specs.Hash use sha256d
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, TxIn, output, serialize
+from Rattle.rattle_bitcoin.types use outpoint-OutPoint as OutPoint
+from Rattle.rattle_psbt.specs.Update use lookup
+from Rattle.rattle_psbt.types use Map
+from native.List use get_elem?, length
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub v0 : List TxIn → ℕ → Option OutPoint
+v0 inputs index = elim (get_elem? inputs index) [
+  | none ↦ none
+  | some input ↦ some input.previous_output
+]
+
+abbrev pub V2 : Map → OutPoint → Type 0
+V2 input point =
+    (lookup [ 14 ] input.pairs ≡ some point.txid.bytes)
+    × (lookup [ 15 ] input.pairs ≡ some (little_endian 4 point.vout))
+
+abbrev pub Spends : Tx → OutPoint → Type 0
+Spends tx point = (point.txid.bytes ≡ sha256d (serialize tx false)) × (point.vout < length tx.outputs)
+
+abbrev pub selected : Tx → OutPoint → Option Bytes
+selected tx point = elim (get_elem? tx.outputs point.vout) [
+  | none ↦ none
+  | some payment ↦ some (output [] payment)
+]

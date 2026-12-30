@@ -1,9 +1,103 @@
 use std::io::{self, Read};
-use rattle_psbt::{Psbt, decode_base64, encode_base64};
+use rattle_bitcoin::{
+    Amount, Sequence, Transaction, TxOut, decode_u32, read_count, read_var_bytes,
+};
+use rattle_psbt::{Psbt, Scope, decode_base64, encode_base64};
+
+fn create(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (version, raw) = bytes.split_first()?;
+    let tx = Transaction::decode_legacy(raw)?;
+    match *version {
+        0 => Psbt::create_v0(&tx)?.encode(),
+        2 => Psbt::create_v2(&tx)?.encode(),
+        _ => None,
+    }
+}
+
+fn output(bytes: &[u8]) -> Option<TxOut> {
+    let (amount, tail) = bytes.split_at_checked(8)?;
+    let (script, rest) = read_var_bytes(tail)?;
+    if !rest.is_empty() { return None; }
+    Some(TxOut { value: Amount::decode(amount)?, script_pubkey: script.to_vec() })
+}
+
+fn origin(bytes: &[u8]) -> Option<([u8; 4], Vec<u32>)> {
+    let (fingerprint, tail) = bytes.split_first_chunk::<4>()?;
+    let (words, rest) = tail.as_chunks::<4>();
+    if !rest.is_empty() { return None; }
+    let mut path = Vec::new();
+    for word in words {
+        path.push(u32::from_le_bytes(*word));
+    }
+    Some((*fingerprint, path))
+}
+
+// The test transport carries one framed PSBT pair. Rebuild its value from
+// typed arguments through the same public methods a caller would use.
+fn apply(p: &mut Psbt, scope: Scope, key: &[u8], value: &[u8]) -> Option<bool> {
+    let (tag, data) = key.split_first()?;
+    let input = match scope { Scope::Input(_) => true, Scope::Output(_) => false };
+    if *tag == (if input { 6 } else { 2 }) {
+        let (fingerprint, path) = origin(value)?;
+        return Some(p.set_bip32_derivation(scope, data, fingerprint, path.as_slice()));
+    }
+    if *tag == (if input { 0x16 } else { 7 }) {
+        let (count, tail) = read_count(value)?;
+        let (raw, rest) = tail.split_at_checked(count.checked_mul(32)?)?;
+        let (fingerprint, path) = origin(rest)?;
+        let leaves = raw.as_chunks::<32>().0;
+        return Some(p.set_tap_derivation(scope, *data.as_array::<32>()?, leaves, fingerprint, path.as_slice()));
+    }
+    if let Scope::Input(i) = scope {
+        if *tag == 0x15 {
+            let (version, script) = value.split_last()?;
+            return Some(p.set_tap_leaf_script(i, data, script, *version));
+        }
+    }
+    if !data.is_empty() { return None; }
+    match scope {
+        Scope::Input(i) => match *tag {
+            0 => Some(p.set_non_witness_utxo(i, &Transaction::decode(value)?)),
+            1 => Some(p.set_witness_utxo(i, &output(value)?)),
+            3 => Some(p.set_sighash_type(i, decode_u32(value)?)),
+            4 => Some(p.set_redeem_script(scope, value)),
+            5 => Some(p.set_witness_script(scope, value)),
+            0x10 => Some(p.set_sequence(i, Sequence::decode(value)?)),
+            0x17 => Some(p.set_tap_internal_key(scope, *value.as_array::<32>()?)),
+            0x18 => Some(p.set_tap_merkle_root(i, *value.as_array::<32>()?)),
+            _ => None,
+        },
+        Scope::Output(i) => match *tag {
+            0 => Some(p.set_redeem_script(scope, value)),
+            1 => Some(p.set_witness_script(scope, value)),
+            5 => Some(p.set_tap_internal_key(scope, *value.as_array::<32>()?)),
+            6 => Some(p.set_tap_tree(i, value)),
+            _ => None,
+        },
+    }
+}
+
+fn update(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (kind, tail) = bytes.split_first()?;
+    let (raw, tail) = tail.split_first_chunk::<4>()?;
+    let index = u32::from_le_bytes(*raw) as usize;
+    let scope = match *kind {
+        0 => Scope::Input(index),
+        1 => Scope::Output(index),
+        _ => return None,
+    };
+    let (key, tail) = read_var_bytes(tail)?;
+    let (value, rest) = read_var_bytes(tail)?;
+    let mut p = Psbt::decode(rest)?;
+    if !apply(&mut p, scope, key, value)? { return None; }
+    p.encode()
+}
 
 fn run(input: &[u8]) -> Option<Vec<u8>> {
     let (op, bytes) = input.split_first()?;
     match *op {
+        b'C' => create(bytes),
+        b'U' => update(bytes),
         b'B' => Psbt::decode(bytes)?.encode(),
         b'D' => Psbt::decode(decode_base64(bytes)?.as_slice())?.encode(),
         b'E' => encode_base64(Psbt::decode(bytes)?.encode()?.as_slice()),

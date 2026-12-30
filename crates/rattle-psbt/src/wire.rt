@@ -98,7 +98,7 @@ fn put_maps(mut out: Vec<u8>, maps: &[Map]) -> Option<Vec<u8>>
     Some(out)
 }
 
-fn same_wire(actual: &[u8], expected: &[u8]) -> bool
+pub(crate) fn same_wire(actual: &[u8], expected: &[u8]) -> bool
     ensures { result ≡ true → actual.now ≡ expected.now }
 {
     actual == expected
@@ -179,6 +179,7 @@ impl Psbt {
         if !unique(self.global.pairs.as_slice())
             || !valid_maps(self.inputs.as_slice(), version, true)
             || !valid_maps(self.outputs.as_slice(), version, false)
+            || !crate::funding::valid(self, version)
         {
             return None;
         }

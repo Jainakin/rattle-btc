@@ -1,0 +1,188 @@
+//! BIP174 Creator and BIP370 Creator with optional Constructor handoff.
+
+use crate::fields::unsigned;
+use crate::{Map, Pair, Psbt};
+use rattle_bitcoin::{AbsoluteLockTime, Transaction, TxIn, TxOut, Version, encode_compact_size};
+
+ghost { use Rattle.rattle_psbt.specs.Creator as creator };
+ghost { from std.List use foldl };
+
+fn pair(tag: u8, value: Vec<u8>) -> Pair
+    ensures { result ≡ creator.pair tag value }
+{
+    Pair { key: Vec::from([tag]), value }
+}
+
+fn v2_global(
+    version: Version, fallback: AbsoluteLockTime, inputs: usize, outputs: usize, flags: u8,
+) -> Map
+    ensures { result ≡ creator.v2_global version fallback inputs outputs flags }
+{
+    let mut pairs = Vec::new();
+    pairs.push(pair(2, Vec::from(version.encode())));
+    pairs.push(pair(3, Vec::from(fallback.encode())));
+    pairs.push(pair(4, encode_compact_size(inputs as u64)));
+    pairs.push(pair(5, encode_compact_size(outputs as u64)));
+    if flags != 0 {
+        pairs.push(pair(6, Vec::from([flags])));
+    }
+    pairs.push(pair(0xfb, Vec::from([2, 0, 0, 0])));
+    Map { pairs }
+}
+
+fn input_maps(inputs: &[TxIn], v2: bool) -> Vec<Map>
+    ensures count { length result ≡ length inputs.now }
+    ensures fields { result ≡ foldl (creator.input v2) [] inputs.now }
+{
+    let mut maps = Vec::with_capacity(inputs.len());
+    for item in inputs {
+        let mut pairs = Vec::new();
+        if v2 {
+            let point = item.previous_output;
+            pairs.push(pair(0x0e, Vec::from(point.txid().to_internal())));
+            pairs.push(pair(0x0f, Vec::from(point.vout().to_le_bytes())));
+            if !item.sequence.is_final() {
+                pairs.push(pair(0x10, Vec::from(item.sequence.encode())));
+            }
+        }
+        maps.push(Map { pairs });
+    }
+    maps
+}
+
+fn output_maps(outputs: &[TxOut], v2: bool) -> Vec<Map>
+    ensures count { length result ≡ length outputs.now }
+    ensures fields { result ≡ foldl (creator.output v2) [] outputs.now }
+{
+    let mut maps = Vec::with_capacity(outputs.len());
+    for item in outputs {
+        let mut pairs = Vec::new();
+        if v2 {
+            pairs.push(pair(3, Vec::from(item.value.encode())));
+            pairs.push(pair(4, item.script_pubkey.as_slice().to_vec()));
+        }
+        maps.push(Map { pairs });
+    }
+    maps
+}
+
+fn create(tx: &Transaction, v2: bool) -> Option<Psbt>
+    ensures exact { elim result [ Some p ↦ creator.Created v2 tx.now p | None ↦ ⊤ ] }
+{
+    if !unsigned(tx.inputs.as_slice()) {
+        return None;
+    }
+    // Apply the same stripped transaction size bound before allocating either layout.
+    let bytes = tx.encode(false)?;
+    let global = if v2 {
+        v2_global(tx.version, tx.lock_time, tx.inputs.len(), tx.outputs.len(), 0)
+    } else {
+        Map { pairs: Vec::from([pair(0, bytes)]) }
+    };
+    Some(Psbt {
+        global,
+        inputs: input_maps(tx.inputs.as_slice(), v2),
+        outputs: output_maps(tx.outputs.as_slice(), v2),
+    })
+}
+
+impl Psbt {
+    /// Store the unsigned legacy transaction and one empty map per input and output.
+    pub fn create_v0(tx: &Transaction) -> Option<Self>
+        ensures exact { elim result [ Some p ↦ creator.Created false tx.now p | None ↦ ⊤ ] }
+    {
+        create(tx, false)
+    }
+
+    /// Split an unsigned transaction into fixed v2 maps. Omit only final sequences.
+    pub fn create_v2(tx: &Transaction) -> Option<Self>
+        ensures exact { elim result [ Some p ↦ creator.Created true tx.now p | None ↦ ⊤ ] }
+    {
+        create(tx, true)
+    }
+
+    /// Allow a separate Constructor to add inputs, outputs or both. BIP370 requires
+    /// a signed transaction version of at least two when granting either permission.
+    pub fn empty_v2(
+        version: Version, fallback: AbsoluteLockTime, add_inputs: bool, add_outputs: bool,
+    ) -> Option<Self>
+        ensures exact { result ≡ creator.empty version fallback add_inputs add_outputs }
+    {
+        let inputs: u8 = if add_inputs { 1 } else { 0 };
+        let outputs: u8 = if add_outputs { 2 } else { 0 };
+        let flags = inputs + outputs;
+        let raw = version.to_consensus();
+        if flags != 0 && (raw < 2 || raw >= 0x8000_0000) {
+            return None;
+        }
+        let global = v2_global(version, fallback, 0, 0, flags);
+        Some(Self { global, inputs: Vec::new(), outputs: Vec::new() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Psbt;
+    use rattle_bitcoin::{AbsoluteLockTime, OutPoint, Sequence, Transaction, TxIn, Txid, Version};
+
+    #[test]
+    fn bip370_constructor_permissions() -> u8 {
+        let version = Version::from_consensus(2);
+        let lock = AbsoluteLockTime::from_consensus(258);
+        let Some(psbt) = Psbt::empty_v2(version, lock, true, true) else { return 1; };
+        let Some(encoded) = psbt.encode() else { return 2; };
+        if encoded.as_slice() != &[
+            0x70, 0x73, 0x62, 0x74, 0xff,
+            1, 2, 4, 2, 0, 0, 0,
+            1, 3, 4, 2, 1, 0, 0,
+            1, 4, 1, 0, 1, 5, 1, 0,
+            1, 6, 1, 3, 1, 0xfb, 4, 2, 0, 0, 0, 0,
+        ] {
+            return 3;
+        }
+        let Some(inputs) = Psbt::empty_v2(version, lock, true, false) else { return 4; };
+        let Some(outputs) = Psbt::empty_v2(version, lock, false, true) else { return 5; };
+        let Some(a) = inputs.global.get(&[6]) else { return 6; };
+        let Some(b) = outputs.global.get(&[6]) else { return 7; };
+        if a != &[1] || b != &[2] {
+            return 8;
+        }
+        let one = Version::from_consensus(1);
+        let max = Version::from_consensus(0x7fff_ffff);
+        let negative = Version::from_consensus(0x8000_0000);
+        if Psbt::empty_v2(one, lock, false, true).is_some()
+            || Psbt::empty_v2(max, lock, true, false).is_none()
+            || Psbt::empty_v2(negative, lock, true, false).is_some()
+        {
+            return 9;
+        }
+        let Some(fixed) = Psbt::empty_v2(one, lock, false, false) else { return 10; };
+        if fixed.global.get(&[6]).is_some() { return 11; }
+        0
+    }
+
+    fn check_unsigned(script_sig: Vec<u8>, witness: Vec<Vec<u8>>, expected: bool) -> bool {
+        let input = TxIn {
+            previous_output: OutPoint::new(Txid::from_internal([0; 32]), 1),
+            script_sig, sequence: Sequence::from_consensus(u32::MAX), witness,
+        };
+        let tx = Transaction {
+            version: Version::from_consensus(1),
+            inputs: Vec::from([input]),
+            outputs: Vec::new(),
+            lock_time: AbsoluteLockTime::from_consensus(0),
+        };
+        Psbt::create_v0(&tx).is_some() == expected && Psbt::create_v2(&tx).is_some() == expected
+    }
+
+    #[test]
+    fn require_unsigned_inputs() -> u8 {
+        if !check_unsigned(Vec::new(), Vec::new(), true)
+            || !check_unsigned(Vec::from([0]), Vec::new(), false)
+            || !check_unsigned(Vec::new(), Vec::from([Vec::new()]), false)
+        {
+            return 1;
+        }
+        0
+    }
+}
