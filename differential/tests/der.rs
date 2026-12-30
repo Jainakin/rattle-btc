@@ -84,28 +84,37 @@ fn every_integer_width_and_sign_padding() {
 
 #[test]
 fn bip143_digest_key_and_flag() {
-    for line in include_str!("../../vectors/signatures/bip143.csv")
-        .lines()
-        .skip(1)
-    {
+    // BIP143 publishes 14 digests but only 13 signatures. Match by digest.
+    let mut flags = std::collections::BTreeMap::new();
+    let hashes = include_str!("../../vectors/sighash/bip143.csv");
+    for line in hashes.lines().skip(1) {
         let fields: Vec<_> = line.split(',').collect();
+        let flag = fields[3].parse::<u8>().unwrap();
+        assert!(flags.insert(fields[5], flag).is_none());
+    }
+
+    let signatures = include_str!("../../vectors/signatures/bip143.csv");
+    assert_eq!(signatures.lines().skip(1).count(), 13);
+    for line in signatures.lines().skip(1) {
+        let fields: Vec<_> = line.split(',').collect();
+        let flag = flags.remove(fields[3]).expect("unique BIP143 digest");
         let mut request = unhex(fields[2]);
         request.extend(unhex(fields[3]));
         // The caller already computed the digest. Check the trailing byte separately.
         let signed = encode(&unhex(fields[4]), 1);
-        request.push(1);
+        request.push(flag);
         request.extend(&signed);
         common::compare(DER, b'K', &request, Some(&[1]));
-        request[65] ^= 2;
+        request[65] = flag ^ 0x80; // Toggle ANYONECANPAY only in the expected byte.
         common::compare(DER, b'K', &request, Some(&[0]));
-        request[65] ^= 2;
+        request[65] = flag;
         request[33] ^= 1;
         common::compare(DER, b'K', &request, Some(&[0]));
         request[33] ^= 1;
         request.truncate(66);
         for invalid in [
             &[][..],
-            &[48, 6, 2, 1, 0, 2, 1, 0, 1],
+            &[48, 6, 2, 1, 0, 2, 1, 0, flag],
             &signed[..signed.len() - 1],
         ] {
             let bad = [request.as_slice(), invalid].concat();
