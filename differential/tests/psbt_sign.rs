@@ -116,6 +116,37 @@ fn reject_conflicts_in_each_map_and_different_transactions() {
 }
 
 #[test]
+fn bip370_omitted_permissions_cannot_reopen_unsigned_packets() {
+    let closed = fixture(370, 410);
+    assert!(!maps(&closed)[0].contains_key(&vec![6]));
+    for (line, flags) in [
+        (422, 1),
+        (426, 2),
+        (430, 4),
+        (434, 8),
+        (438, 3),
+        (442, 5),
+        (446, 6),
+        (450, 7),
+        (454, 255),
+    ] {
+        let other = fixture(370, line);
+        let mut expected = maps(&closed);
+        expected[0].insert(vec![6], vec![flags]);
+        assert_eq!(maps(&other), expected);
+        if flags & 3 != 0 {
+            conflict(&closed, &other);
+        } else {
+            // The SINGLE marker and reserved bits grant no edit permissions.
+            compatible(&closed, &other, &expected);
+        }
+    }
+    let mut explicit = maps(&closed);
+    explicit[0].insert(vec![6], vec![0]);
+    compatible(&closed, &packet(&explicit), &explicit);
+}
+
+#[test]
 fn bip370_locktime_selection() {
     for (line, lock) in [
         (466, 0u32),
