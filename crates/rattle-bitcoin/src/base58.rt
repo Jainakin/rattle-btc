@@ -1,0 +1,116 @@
+//! Strict Base58Check for addresses and 78-byte extended keys.
+
+use crate::sha256d;
+
+ghost { use Rattle.rattle_bitcoin.specs.Hash as twin };
+
+const ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+
+// 58^111 < 256^(78 + 4) < 58^112.
+const MAX_TEXT: usize = 112;
+
+fn value(byte: u8) -> Option<u8>
+    ensures { elim result [ Some n ↦ n < 58 | None ↦ ⊤ ] }
+{
+    for i in 0..58 {
+        if ALPHABET[i] == byte {
+            return Some(i as u8);
+        }
+    }
+    None
+}
+
+// Multiply a little-endian digit by the source radix, then divide the
+// sum by the destination radix. The quotient feeds the next digit.
+fn advance(digit: u8, carry: u16, encode: bool) -> (u8, u16)
+    ensures {
+        let n = digit * cond encode 256 58 + carry in
+        let radix = cond encode 58 256 in
+        (result.0 ≡ n % radix) × (result.1 ≡ n / radix)
+    }
+{
+    if encode {
+        let n = (digit as u32) * 256 + carry as u32;
+        ((n % 58) as u8, (n / 58) as u16)
+    } else {
+        let n = (digit as u32) * 58 + carry as u32;
+        ((n % 256) as u8, (n / 256) as u16)
+    }
+}
+
+fn convert(input: &[u8], encode: bool) -> Option<Vec<u8>> {
+    let mut digits = [0u8; MAX_TEXT];
+    let mut out = Vec::new();
+    let mut leading = true;
+    for &byte in input {
+        let n = if encode { byte } else { value(byte)? };
+        if leading && n == 0 {
+            out.push(if encode { b'1' } else { 0 });
+        } else {
+            leading = false;
+            let mut carry = n as u16;
+            for digit in digits.as_mut_slice() {
+                let (next, high) = advance(*digit, carry, encode);
+                *digit = next;
+                carry = high;
+            }
+            if carry != 0 {
+                return None;
+            }
+        }
+    }
+    digits.as_mut_slice().reverse();
+    let mut significant = false;
+    for &digit in digits.as_slice() {
+        if significant || digit != 0 {
+            significant = true;
+            out.push(if encode { *ALPHABET.as_slice().get(digit as usize)? } else { digit });
+        }
+    }
+    Some(out)
+}
+
+fn checksum(payload: &[u8]) -> [u8; 4]
+    requires { length payload.now ≤ 78 }
+    ensures { result ≡ take 4 (twin.sha256d payload.now) }
+{
+    *sha256d(payload).as_slice().first_chunk::<4>().unwrap()
+}
+
+/// Include any version bytes in the payload. The bound excludes the checksum.
+pub fn encode_base58check(payload: &[u8]) -> Option<Vec<u8>>
+    ensures bounded {
+        elim result [ Some text ↦ (length payload.now ≤ 78) × (length text ≤ 112) | None ↦ ⊤ ]
+    }
+{
+    if payload.len() > 78 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    bytes.extend_from_bytes(payload);
+    bytes.extend_from_bytes(&checksum(payload));
+    let text = convert(bytes.as_slice(), true)?;
+    if text.len() > MAX_TEXT {
+        return None;
+    }
+    Some(text)
+}
+
+/// Verify the four checksum bytes and return only the payload. No whitespace.
+pub fn decode_base58check(text: &[u8]) -> Option<Vec<u8>>
+    ensures bounded {
+        elim result [ Some bytes ↦ (length text.now ≤ 112) × (length bytes ≤ 78) | None ↦ ⊤ ]
+    }
+{
+    if text.len() > MAX_TEXT {
+        return None;
+    }
+    let bytes = convert(text, false)?;
+    let (payload, check) = bytes.as_slice().split_last_chunk::<4>()?;
+    if payload.len() > 78 || checksum(payload) != *check {
+        return None;
+    }
+    let mut out = Vec::new();
+    out.extend_from_bytes(payload);
+    Some(out)
+}

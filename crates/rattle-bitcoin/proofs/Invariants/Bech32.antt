@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Bech32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌, ◌*◌, ◌<◌
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Bech32 use expand, high, low, step
+from native.List use length
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub bech32-polymod : given.bech32-polymod-given
+bech32-polymod = record {
+    loop-hi = λ now. foldl high now.state now.hi-iterator ≡ foldl high 1 now.hrp.now;
+    loop-lo = λ now. foldl low now.state now.lo-iterator ≡ expand now.hrp.now;
+    loop-word = λ now. foldl step now.state now.word-iterator ≡ foldl step (expand now.hrp.now) now.words.now;
+}
+
+abbrev pub bech32-lowercase : given.bech32-lowercase-given
+bech32-lowercase = record {
+    loop-byte = λ now. length now.out + length now.byte-iterator ≡ length now.text.now;
+}
+
+abbrev pub bech32-symbols : given.bech32-symbols-given
+bech32-symbols = record {
+    loop-word = λ now. length now.out + length now.word-iterator ≡ length now.words.now;
+}
+
+abbrev pub bech32-values : given.bech32-values-given
+bech32-values = record {
+    loop-byte = λ now. length now.out + length now.byte-iterator ≡ length now.symbols.now;
+}
+
+abbrev pub bech32-to_words : given.bech32-to_words-given
+bech32-to_words = record {
+    loop-byte = λ now. (now.bits < 5)
+        × (5 * length now.out + now.bits + 8 * length now.byte-iterator ≡ 8 * length now.program.now);
+}
+
+abbrev pub bech32-to_bytes : given.bech32-to_bytes-given
+bech32-to_bytes = record {
+    loop-word = λ now. (now.bits < 8)
+        × (8 * length now.out + now.bits + 5 * length now.word-iterator ≡ 5 * length now.words.now);
+}

@@ -1,0 +1,307 @@
+//! A payload has no unique network. Supply the intended chain on every
+//! text conversion. Script bytes themselves have no network identifier.
+
+use crate::{PublicKey, ScriptClass, classify_script, decode_base58check, decode_witness,
+    encode_base58check, encode_witness, hash160, sha256};
+
+ghost { use Rattle.rattle_bitcoin.specs.Network as chain };
+ghost { from native.List use get_or };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    Mainnet,
+    Testnet,
+    Signet,
+    Regtest,
+}
+
+impl Network {
+    pub fn is_mainnet(self) -> bool
+        ensures { result ≡ chain.main self }
+    {
+        matches!(self, Self::Mainnet)
+    }
+
+    fn is_regtest(self) -> bool
+        ensures { result ≡ chain.regtest self }
+    {
+        matches!(self, Self::Regtest)
+    }
+
+    fn version(self, script: bool) -> u8
+        ensures { result ≡ chain.version self script }
+    {
+        if self.is_mainnet() {
+            if script { 5 } else { 0 }
+        } else {
+            if script { 196 } else { 111 }
+        }
+    }
+
+    fn hrp(self) -> Vec<u8>
+        ensures { result ≡ chain.hrp self }
+    {
+        if self.is_mainnet() {
+            return Vec::from([98u8, 99]);
+        }
+        if self.is_regtest() {
+            return Vec::from([98u8, 99, 114, 116]);
+        }
+        Vec::from([116u8, 98])
+    }
+
+    fn accepts(self, tag: u8) -> bool
+        ensures separation { result ≡ chain.accepts self tag }
+    {
+        if self.is_mainnet() {
+            return tag == 1 || tag == 3;
+        }
+        tag == 2 || tag == 4
+    }
+}
+
+fn byte(text: &[u8], i: usize) -> u8
+    ensures { result ≡ get_or text.now i 0 }
+{
+    if i >= text.len() {
+        return 0;
+    }
+    text[i]
+}
+
+// Legacy version bytes and the exact payload length constrain the first
+// Base58 digit. Bech32 accepts either whole-string case, checked by the codec.
+fn prefix(text: &[u8]) -> u8
+    ensures { result ≡ chain.prefix text.now }
+{
+    if text.is_empty() {
+        return 0;
+    }
+    let x = byte(text, 0);
+    if x == b'1' || x == b'3' {
+        return 1;
+    }
+    if x == b'm' || x == b'n' || x == b'2' {
+        return 2;
+    }
+    if text.len() < 3 {
+        return 0;
+    }
+    let y = byte(text, 1);
+    let z = byte(text, 2);
+    let bc = (x == b'b' || x == b'B') && (y == b'c' || y == b'C');
+    if bc && z == b'1' {
+        return 3;
+    }
+    if (x == b't' || x == b'T') && (y == b'b' || y == b'B') && z == b'1' {
+        return 4;
+    }
+    let t = byte(text, 3);
+    if text.len() >= 5 && bc && (z == b'r' || z == b'R')
+        && (t == b't' || t == b'T') && byte(text, 4) == b'1'
+    {
+        return 5;
+    }
+    0
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Address {
+    P2pkh([u8; 20]),
+    P2sh([u8; 20]),
+    P2wpkh([u8; 20]),
+    P2wsh([u8; 32]),
+    P2tr([u8; 32]),
+}
+
+fn tagged(tag: u8, payload: &[u8]) -> Vec<u8>
+    ensures { result ≡ tag ∷ payload.now }
+{
+    let mut bytes = Vec::from([tag]);
+    bytes.extend_from_bytes(payload);
+    bytes
+}
+
+/// Encode only the five supported output types.
+pub fn encode_address(address: Address, network: Network) -> Option<Vec<u8>>
+    ensures network_bound {
+        elim result [ Some text ↦ chain.accepts network (chain.prefix text) ≡ true | None ↦ ⊤ ]
+    }
+{
+    let text = match address {
+        Address::P2pkh(hash) => encode_base58check(tagged(network.version(false), &hash).as_slice())?,
+        Address::P2sh(hash) => encode_base58check(tagged(network.version(true), &hash).as_slice())?,
+        Address::P2wpkh(hash) => encode_witness(network.hrp().as_slice(), 0, &hash)?,
+        Address::P2wsh(hash) => encode_witness(network.hrp().as_slice(), 0, &hash)?,
+        Address::P2tr(key) => encode_witness(network.hrp().as_slice(), 1, &key)?,
+    };
+    if !network.accepts(prefix(text.as_slice())) {
+        return None;
+    }
+    Some(text)
+}
+
+fn decode_legacy(text: &[u8], network: Network) -> Option<Address> {
+    if text.len() > 35 {
+        return None;
+    }
+    let bytes = decode_base58check(text)?;
+    let (version, tail) = bytes.as_slice().split_first()?;
+    let hash = *tail.as_array::<20>()?;
+    if *version == network.version(false) {
+        return Some(Address::P2pkh(hash));
+    }
+    if *version == network.version(true) {
+        return Some(Address::P2sh(hash));
+    }
+    None
+}
+
+/// Check the actual version or HRP as well as the network prefix. A
+/// future witness program can be decoded separately with decode_witness.
+pub fn decode_address(text: &[u8], network: Network) -> Option<Address>
+    ensures network_bound {
+        elim result [ Some _ ↦ chain.accepts network (chain.prefix text.now) ≡ true | None ↦ ⊤ ]
+    }
+{
+    let tag = prefix(text);
+    if !network.accepts(tag) {
+        return None;
+    }
+    if tag <= 2 {
+        return decode_legacy(text, network);
+    }
+    let (hrp, version, program) = decode_witness(text)?;
+    if hrp != network.hrp() {
+        return None;
+    }
+    let bytes = program.as_slice();
+    if version == 0 {
+        if let Some(hash) = bytes.as_array::<20>() {
+            return Some(Address::P2wpkh(*hash));
+        }
+        return Some(Address::P2wsh(*bytes.as_array::<32>()?));
+    }
+    if version == 1 {
+        return Some(Address::P2tr(*bytes.as_array::<32>()?));
+    }
+    None
+}
+
+fn program(op: u8, bytes: &[u8]) -> Vec<u8>
+    requires { length bytes.now ≤ 255 }
+    ensures { result ≡ op ∷ length bytes.now ∷ bytes.now }
+{
+    let mut script = Vec::from([op, bytes.len() as u8]);
+    script.extend_from_bytes(bytes);
+    script
+}
+
+impl Address {
+    pub fn p2pkh(key: PublicKey, compressed: bool) -> Self {
+        if compressed {
+            return Self::P2pkh(hash160(&key.compressed()));
+        }
+        Self::P2pkh(hash160(&key.uncompressed()))
+    }
+
+    pub fn p2sh(redeem_script: &[u8]) -> Self
+        requires { length redeem_script.now < 2 ^ 61 }
+    {
+        Self::P2sh(hash160(redeem_script))
+    }
+
+    pub fn p2wpkh(key: PublicKey) -> Self {
+        Self::P2wpkh(hash160(&key.compressed()))
+    }
+
+    pub fn p2wsh(witness_script: &[u8]) -> Self
+        requires { length witness_script.now < 2 ^ 61 }
+    {
+        Self::P2wsh(sha256(witness_script))
+    }
+
+    /// The caller supplies the final output key, after any Taproot tweak.
+    pub fn p2tr(output_key: PublicKey) -> Self {
+        Self::P2tr(output_key.x_only())
+    }
+
+    pub fn script_pubkey(self) -> Vec<u8>
+        ensures { result ≡ chain.script self }
+    {
+        match self {
+            Self::P2pkh(hash) => {
+                let mut bytes = Vec::from([0x76u8, 0xa9, 20]);
+                bytes.extend_from_bytes(&hash);
+                bytes.extend_from_bytes(&[0x88, 0xac]);
+                bytes
+            }
+            Self::P2sh(hash) => {
+                let mut bytes = program(0xa9, &hash);
+                bytes.push(0x87);
+                bytes
+            }
+            Self::P2wpkh(hash) => program(0, &hash),
+            Self::P2wsh(hash) => program(0, &hash),
+            Self::P2tr(key) => program(0x51, &key),
+        }
+    }
+
+    pub fn from_script(bytes: &[u8]) -> Option<Self> {
+        let kind = classify_script(bytes);
+        let tail = bytes.split_at_checked(2)?.1;
+        match kind {
+            ScriptClass::PubkeyHash => Some(Self::P2pkh(*tail.split_first()?.1.first_chunk::<20>()?)),
+            ScriptClass::ScriptHash => Some(Self::P2sh(*tail.first_chunk::<20>()?)),
+            ScriptClass::WitnessV0KeyHash => Some(Self::P2wpkh(*tail.as_array::<20>()?)),
+            ScriptClass::WitnessV0ScriptHash => Some(Self::P2wsh(*tail.as_array::<32>()?)),
+            ScriptClass::Taproot => Some(Self::P2tr(*tail.as_array::<32>()?)),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Address, Network, decode_address, encode_address};
+
+    #[test]
+    fn shared_prefixes() -> u8 {
+        let legacy = Address::P2pkh([0; 20]);
+        let witness = Address::P2wpkh([0; 20]);
+        let Some(base58) = encode_address(legacy, Network::Testnet) else { return 1; };
+        if decode_address(base58.as_slice(), Network::Regtest) != Some(legacy)
+            || decode_address(base58.as_slice(), Network::Signet) != Some(legacy)
+            || decode_address(base58.as_slice(), Network::Mainnet).is_some()
+        {
+            return 2;
+        }
+        let Some(tb) = encode_address(witness, Network::Signet) else { return 3; };
+        if decode_address(tb.as_slice(), Network::Testnet) != Some(witness)
+            || decode_address(tb.as_slice(), Network::Regtest).is_some()
+        {
+            return 4;
+        }
+        let Some(bcrt) = encode_address(witness, Network::Regtest) else { return 5; };
+        if decode_address(bcrt.as_slice(), Network::Signet).is_some()
+            || decode_address(bcrt.as_slice(), Network::Regtest) != Some(witness)
+        {
+            return 6;
+        }
+        0
+    }
+
+    #[test]
+    fn exact_scripts() -> u8 {
+        let tr = Address::P2tr([0x42; 32]);
+        if Address::from_script(tr.script_pubkey().as_slice()) != Some(tr) {
+            return 1;
+        }
+        if Address::from_script(&[0x51, 2, 0x4e, 0x73]).is_some()
+            || Address::from_script(&[0x6a]).is_some()
+        {
+            return 2;
+        }
+        0
+    }
+}

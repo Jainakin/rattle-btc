@@ -1,0 +1,33 @@
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.List use List, foldl
+
+-- BIP173 polymod. The low 25 bits shift left by five. Each high bit
+-- selects one feedback polynomial.
+unfoldable pub feedback : ℕ → ℕ → ℕ → ℕ → ℕ
+feedback value top mask generator =
+    cond (eqb (bit_and top mask) 0) value (bit_xor value generator)
+
+unfoldable pub step : ℕ → ℕ → ℕ
+step state word =
+    let top = state / 2 ^ 25 in
+    let shifted = (bit_and state 0x1ffffff * 2 ^ 5) % 2 ^ 32 in
+    let a = feedback (bit_xor shifted word) top 1 0x3b6a57b2 in
+    let b = feedback a top 2 0x26508e6d in
+    let c = feedback b top 4 0x1ea119fa in
+    let d = feedback c top 8 0x3d4233dd in
+    feedback d top 16 0x2a1462b3
+
+abbrev pub high : ℕ → ℕ → ℕ
+high state byte = step state (byte / 2 ^ 5)
+
+abbrev pub low : ℕ → ℕ → ℕ
+low state byte = step state (bit_and byte 31)
+
+unfoldable pub expand : List ℕ → ℕ
+expand hrp = foldl low (step (foldl high 1 hrp) 0) hrp
+
+abbrev pub witness : ℕ → ℕ → Bool
+witness version size = leb version 16 && leb 2 size && leb size 40
+    && (leb 1 version || eqb size 20 || eqb size 32)

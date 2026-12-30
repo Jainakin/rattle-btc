@@ -1,0 +1,7 @@
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Lists use before_pushed
+from Rattle.rattle_bitcoin.crate.proofs.Classify use byte_at
+from Rattle.rattle_bitcoin.crate.proofs.Outpoint use after_prefix
+from native.List use take-append-drop
+
+pub ruleset curve-default_tactic = (auto, byte_at, before_pushed, after_prefix, take-append-drop)

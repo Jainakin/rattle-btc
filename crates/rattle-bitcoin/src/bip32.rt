@@ -1,0 +1,333 @@
+//! BIP32 extended keys. The high bit of a child number requests hardened derivation.
+
+use crate::curve::add_secret_tweak;
+use crate::{
+    Network, PublicKey, decode_base58check, encode_base58check, hash160, hmac_sha512,
+};
+
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, of_big_endian };
+ghost { use Rattle.rattle_bitcoin.specs.Bip32 as hd };
+ghost { use Rattle.rattle_bitcoin.specs.Curve as curve };
+ghost { use Rattle.rattle_bitcoin.specs.Network as chain };
+
+const HARDENED: u32 = 1 << 31;
+
+#[derive(Clone, Copy)]
+struct Header {
+    network: Network,
+    depth: u8,
+    fingerprint: u32,
+    index: u32,
+    chain_code: [u8; 32],
+    ghost root: { depth ≡ 0 → (fingerprint ≡ 0) × (index ≡ 0) },
+}
+
+#[derive(Clone, Copy)]
+pub struct Xpub {
+    header: Header,
+    key: PublicKey,
+}
+
+#[derive(Drop)]
+pub struct Xpriv {
+    secret: [u8; 32],
+    public: Xpub,
+    ghost valid: { curve.scalar secret true ≡ true },
+}
+
+fn version(network: Network, secret: bool) -> u32
+    ensures { result ≡ hd.version (chain.main network) secret }
+{
+    if network.is_mainnet() {
+        if secret { 0x0488_ade4 } else { 0x0488_b21e }
+    } else {
+        if secret { 0x0435_8394 } else { 0x0435_87cf }
+    }
+}
+
+fn padded(secret: [u8; 32]) -> [u8; 33]
+    ensures { result ≡ 0 ∷ secret }
+{
+    let mut material = [0; 33];
+    material.as_mut_slice().split_at_mut(1).1.copy_from_slice(&secret);
+    material
+}
+
+fn halves(digest: [u8; 64]) -> ([u8; 32], [u8; 32])
+    ensures { (result.0 ≡ take 32 digest) × (result.1 ≡ drop 32 digest) }
+{
+    let (left, right) = digest.as_slice().split_at(32);
+    (*left.as_array::<32>().unwrap(), *right.as_array::<32>().unwrap())
+}
+
+fn child_message(material: [u8; 33], index: u32) -> [u8; 37]
+    ensures { result ≡ material ++ big_endian 4 index }
+{
+    let mut message = [0; 37];
+    let (key, number) = message.as_mut_slice().split_at_mut(33);
+    key.copy_from_slice(&material);
+    number.copy_from_slice(&index.to_be_bytes());
+    message
+}
+
+impl Header {
+    fn payload(&self, secret: bool, material: [u8; 33]) -> Vec<u8>
+        ensures wire { result ≡ hd.payload self.now secret material }
+        ensures size { length result ≡ 78 }
+    {
+        let mut bytes = Vec::new();
+        bytes.extend_from_bytes(&version(self.network, secret).to_be_bytes());
+        bytes.push(self.depth);
+        bytes.extend_from_bytes(&self.fingerprint.to_be_bytes());
+        bytes.extend_from_bytes(&self.index.to_be_bytes());
+        bytes.extend_from_bytes(&self.chain_code);
+        bytes.extend_from_bytes(&material);
+        bytes
+    }
+
+    fn encode(&self, secret: bool, material: [u8; 33]) -> Option<Vec<u8>>
+        ensures { elim result [ Some text ↦ length text ≡ 111 | None ↦ ⊤ ] }
+    {
+        let bytes = self.payload(secret, material);
+        let text = encode_base58check(bytes.as_slice())?;
+        if text.len() != 111 {
+            return None;
+        }
+        Some(text)
+    }
+
+    fn parse(bytes: &[u8], network: Network, secret: bool) -> Option<(Self, [u8; 33])>
+        ensures wire {
+            elim result [
+              | Some pair ↦ (length bytes.now ≡ 78) × (pair.0.network ≡ network)
+                × (of_big_endian (take 4 bytes.now) ≡ hd.version (chain.main network) secret)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if bytes.len() != 78 {
+            return None;
+        }
+        let (prefix, rest) = bytes.split_first_chunk::<4>()?;
+        if u32::from_be_bytes(*prefix) != version(network, secret) {
+            return None;
+        }
+        let (depth, rest) = rest.split_first()?;
+        let (parent, rest) = rest.split_first_chunk::<4>()?;
+        let (child, rest) = rest.split_first_chunk::<4>()?;
+        let fingerprint = u32::from_be_bytes(*parent);
+        let index = u32::from_be_bytes(*child);
+        if *depth == 0 && (fingerprint != 0 || index != 0) {
+            return None;
+        }
+        let (code, rest) = rest.split_first_chunk::<32>()?;
+        let header = Self { network, depth: *depth, fingerprint, index, chain_code: *code };
+        Some((header, *rest.as_array::<33>()?))
+    }
+
+    fn decode(text: &[u8], network: Network, secret: bool) -> Option<(Self, [u8; 33])>
+        ensures {
+            elim result [
+              | Some pair ↦ (length text.now ≡ 111) × (pair.0.network ≡ network)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if text.len() != 111 {
+            return None;
+        }
+        let bytes = decode_base58check(text)?;
+        Self::parse(bytes.as_slice(), network, secret)
+    }
+}
+
+impl Xpriv {
+    fn new(header: Header, secret: [u8; 32]) -> Option<Self>
+        ensures {
+            elim result [
+              | Some key ↦ (key.public.header ≡ header) × (key.secret ≡ secret)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let key = PublicKey::from_secret(secret)?;
+        Some(Self { secret, public: Xpub { header, key } })
+    }
+
+    /// Accept a seed of 128 to 512 bits. Reject an invalid master scalar.
+    pub fn master(seed: &[u8], network: Network) -> Option<Self>
+        ensures root {
+            elim result [
+              | Some key ↦ (16 ≤ length seed.now) × (length seed.now ≤ 64)
+                × (key.public.header.network ≡ network) × (key.public.header.depth ≡ 0)
+                × (key.public.header.fingerprint ≡ 0) × (key.public.header.index ≡ 0)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if seed.len() < 16 || seed.len() > 64 {
+            return None;
+        }
+        let (secret, chain_code) = halves(hmac_sha512(b"Bitcoin seed", seed));
+        Self::new(Header { network, depth: 0, fingerprint: 0, index: 0, chain_code }, secret)
+    }
+
+    pub fn xpub(&self) -> Xpub
+        ensures { result ≡ self.now.public }
+    {
+        self.public
+    }
+
+    /// Derive exactly this index. The caller chooses the next index on failure.
+    pub fn child(&self, index: u32) -> Option<Self>
+        ensures child {
+            elim result [
+              | Some key ↦ (key.public.header.network ≡ self.now.public.header.network)
+                × (key.public.header.depth ≡ self.now.public.header.depth + 1)
+                × (key.public.header.index ≡ index)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let material = if index >= HARDENED { padded(self.secret) } else { self.public.key.compressed() };
+        let (header, tweak) = self.public.derive(index, material)?;
+        Self::new(header, add_secret_tweak(self.secret, tweak)?)
+    }
+
+    /// The returned bytes include the private key.
+    pub fn encode(&self) -> Option<Vec<u8>>
+        ensures { elim result [ Some text ↦ length text ≡ 111 | None ↦ ⊤ ] }
+    {
+        self.public.header.encode(true, padded(self.secret))
+    }
+
+    pub fn decode(text: &[u8], network: Network) -> Option<Self>
+        ensures {
+            elim result [
+              | Some key ↦ (length text.now ≡ 111) × (key.public.header.network ≡ network)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let (header, material) = Header::decode(text, network, true)?;
+        let (prefix, rest) = material.as_slice().split_first()?;
+        if *prefix != 0 {
+            return None;
+        }
+        Self::new(header, *rest.as_array::<32>()?)
+    }
+}
+
+impl Xpub {
+    pub fn public_key(&self) -> PublicKey
+        ensures { result ≡ self.now.key }
+    {
+        self.key
+    }
+
+    fn derive(&self, index: u32, material: [u8; 33]) -> Option<(Header, [u8; 32])>
+        ensures child {
+            elim result [
+              | Some pair ↦ (pair.0.network ≡ self.now.header.network)
+                × (pair.0.depth ≡ self.now.header.depth + 1) × (pair.0.index ≡ index)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let depth = self.header.depth.checked_add(1)?;
+        let digest = hash160(&self.key.compressed());
+        let fingerprint = u32::from_be_bytes(*digest.as_slice().first_chunk::<4>().unwrap());
+        let message = child_message(material, index);
+        let (tweak, chain_code) = halves(hmac_sha512(&self.header.chain_code, &message));
+        let header = Header { network: self.header.network, depth, fingerprint, index, chain_code };
+        Some((header, tweak))
+    }
+
+    /// Only a non-hardened child can be derived from a public key.
+    pub fn child(&self, index: u32) -> Option<Self>
+        ensures child {
+            elim result [
+              | Some key ↦ (index < 2147483648) × (key.header.network ≡ self.now.header.network)
+                × (key.header.depth ≡ self.now.header.depth + 1) × (key.header.index ≡ index)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if index >= HARDENED {
+            return None;
+        }
+        let (header, tweak) = self.derive(index, self.key.compressed())?;
+        Some(Self { header, key: self.key.add_tweak(tweak)? })
+    }
+
+    pub fn encode(&self) -> Option<Vec<u8>>
+        ensures { elim result [ Some text ↦ length text ≡ 111 | None ↦ ⊤ ] }
+    {
+        self.header.encode(false, self.key.compressed())
+    }
+
+    pub fn decode(text: &[u8], network: Network) -> Option<Self>
+        ensures {
+            elim result [
+              | Some key ↦ (length text.now ≡ 111) × (key.header.network ≡ network)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let (header, material) = Header::decode(text, network, false)?;
+        Some(Self { header, key: PublicKey::parse(&material)? })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Xpriv, Xpub};
+    use crate::{Network, decode_base58check, encode_base58check};
+
+    #[test]
+    fn bip32_vector_one() -> u8 {
+        let network = Network::Mainnet;
+        let seed = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+        let Some(master) = Xpriv::master(&seed, network) else { return 1; };
+        let Some(first) = master.child(0x8000_0000) else { return 2; };
+        if master.xpub().child(0x8000_0000).is_some() {
+            return 3;
+        }
+        let Some(second) = first.child(1) else { return 4; };
+        let Some(watch) = first.xpub().child(1) else { return 5; };
+        let Some(private_path) = second.xpub().encode() else { return 6; };
+        let Some(public_path) = watch.encode() else { return 7; };
+        let expected: &[u8] = b"xpub6ASuArnXKPbfEwhqN6e3mwBcDTgzisQN1wXN9BJcM47sSikHjJf3UFHKkNAWbWMiGj7Wf5uMash7SyYq527Hqck2AxYysAA7xmALppuCkwQ";
+        if private_path.as_slice() != expected || public_path.as_slice() != expected {
+            return 8;
+        }
+        if Xpub::decode(expected, Network::Testnet).is_some() || Xpriv::decode(expected, network).is_some() {
+            return 9;
+        }
+        0
+    }
+
+    #[test]
+    fn bip32_bounds() -> u8 {
+        let network = Network::Regtest;
+        if Xpriv::master(&[0; 15], network).is_some() || Xpriv::master(&[0; 65], network).is_some() {
+            return 1;
+        }
+        let Some(root) = Xpriv::master(&[0; 64], network) else { return 2; };
+        let Some(text) = root.encode() else { return 3; };
+        if Xpriv::decode(text.as_slice(), Network::Mainnet).is_some() {
+            return 4;
+        }
+        let Some(mut wire) = decode_base58check(text.as_slice()) else { return 5; };
+        if wire.len() != 78 {
+            return 6;
+        }
+        wire[4] = 255;
+        let Some(deep) = encode_base58check(wire.as_slice()) else { return 7; };
+        let Some(key) = Xpriv::decode(deep.as_slice(), Network::Signet) else { return 8; };
+        if key.child(0).is_some() || key.xpub().child(0).is_some() {
+            return 9;
+        }
+        0
+    }
+}

@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sha512 {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Sha512 use absorb, iterate, step
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub sha512-rounds : given.sha512-rounds-given
+sha512-rounds = record {
+  loop-k = λ now.
+      foldl step (now.work, now.window) now.k-iterator
+      ≡ foldl step (now.args.state, now.args.words) now.args.constants.now;
+}
+
+abbrev pub sha512-absorb_blocks : given.sha512-absorb_blocks-given
+sha512-absorb_blocks = record {
+    loop-block = λ now.
+        foldl absorb now.state now.block-iterator ≡ foldl absorb now.args.start now.blocks.now;
+}
+
+abbrev pub sha512-iterations : given.sha512-iterations-given
+sha512-iterations = record {
+    loop-left = λ now.
+        iterate now.left now.inner now.outer now.last now.total
+        ≡ iterate now.args.count now.args.inner now.args.outer now.args.first now.args.first;
+    loop-left-measure = λ now. now.left;
+}
