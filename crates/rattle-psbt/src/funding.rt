@@ -36,7 +36,7 @@ fn matches(tx: &Transaction, point: OutPoint, input: &Map) -> bool
 {
     let Some(output) = tx.outputs.as_slice().get(point.vout() as usize) else { return false; };
     let Some(id) = tx.txid() else { return false; };
-    if !same_wire(&id.to_internal(), &id.to_internal()) { return false; }
+    if !same_wire(&id.to_internal(), &point.txid().to_internal()) { return false; }
     if let Some(witness) = input.get(&[1]) {
         let Some(bytes) = output.encode() else { return false; };
         return same_wire(bytes.as_slice(), witness);
