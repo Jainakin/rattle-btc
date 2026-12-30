@@ -37,8 +37,10 @@ reader can leave bytes for the next field.
 
 For generated integers, the tests use [rust-bitcoin's full-range codec][rust]
 with `CompactSizeEncoder::new_u64` and `CompactSizeU64Decoder`. This matches
-Core's `ReadCompactSize` with `range_check` set to `false`. No decoded value
-determines an allocation size.
+Core's `ReadCompactSize` with `range_check` set to `false`. For lengths,
+`CompactSizeDecoder` checks the default limit of 33,554,432 bytes. The
+tests include its two neighbors. No decoded value determines an
+allocation size.
 
 [tests]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/serialize_tests.cpp#L208-L243
 [rules]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/serialize.h#L301-L363

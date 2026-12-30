@@ -47,12 +47,20 @@ fn first_three_byte_value_matches_core_and_rust_bitcoin() {
     );
 }
 
+fn compare_size(bytes: &[u8]) {
+    let expected = decode_from_slice_with_decoder::<CompactSizeDecoder>(bytes)
+        .ok()
+        .map(|len| (len as u64).to_be_bytes());
+    compare(b's', bytes, expected.as_ref().map(|n| n.as_slice()));
+}
+
 fn reject_compact(bytes: &[u8]) {
     assert!(
         decode_from_slice_with_decoder::<CompactSizeU64Decoder>(bytes).is_err(),
         "unexpectedly accepted {bytes:02x?}"
     );
     compare(b'c', bytes, None);
+    compare_size(bytes);
 }
 
 #[test]
@@ -88,6 +96,7 @@ fn check_compact(value: u64) -> Vec<u8> {
     assert_eq!(decoded, value);
     compare(b'C', &value.to_be_bytes(), Some(&bytes));
     compare(b'c', &bytes, Some(&decoded.to_be_bytes()));
+    compare_size(&bytes);
     bytes
 }
 
@@ -103,6 +112,7 @@ fn compact_size_boundaries_and_malformed_lengths() {
         65_535,
         65_536,
         65_537,
+        (1 << 25) - 1,
         1 << 25,
         (1 << 25) + 1,
         u32::MAX as u64,

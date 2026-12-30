@@ -1,7 +1,7 @@
 use std::io::{self, Read};
 
 use rattle_bitcoin::{
-    decode_compact_size, decode_u16, decode_u32, decode_u64,
+    decode_compact_size, decode_size, decode_u16, decode_u32, decode_u64,
     encode_compact_size, encode_u16, encode_u32, encode_u64,
 };
 
@@ -14,6 +14,7 @@ fn convert(op: u8, bytes: &[u8]) -> Option<Vec<u8>> {
         b'I' => encode_u32(u32::from_be_bytes(*bytes.as_array()?)).to_vec(),
         b'Q' => encode_u64(u64::from_be_bytes(*bytes.as_array()?)).to_vec(),
         b'c' => decode_compact_size(bytes)?.to_be_bytes().to_vec(),
+        b's' => (decode_size(bytes)? as u64).to_be_bytes().to_vec(),
         b'h' => decode_u16(bytes)?.to_be_bytes().to_vec(),
         b'i' => decode_u32(bytes)?.to_be_bytes().to_vec(),
         b'q' => decode_u64(bytes)?.to_be_bytes().to_vec(),

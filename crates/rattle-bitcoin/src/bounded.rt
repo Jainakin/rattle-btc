@@ -6,7 +6,7 @@ ghost { from Rattle.core.specs.Sequences.Slice use Gets, GetsOr };
 pub fn read_bytes(input: &[u8], offset: usize, count: usize) -> Option<&[u8]>
     ensures {
         Gets (offset + count ≤ length input.now)
-            (λ part. (length part.now ≡ count) × (part.now ≡ take count (drop offset input.now)))
+            (λ part. (length part.now ≡ count) × (part.now ≡ specs.field input.now offset count))
             result
     }
 {
@@ -22,10 +22,9 @@ pub fn write_bytes(output: &mut [u8], offset: usize, bytes: &[u8]) -> Option<usi
     ensures size { length output.new ≡ length output.old }
     ensures field {
         let count = length bytes.now in
-        let rest = drop offset output.old in
         GetsOr (offset + count ≤ length output.old)
             (λ next. (next ≡ offset + count)
-                × (output.new ≡ take offset output.old ++ (bytes.now ++ drop count rest)))
+                × (output.new ≡ specs.store output.old offset bytes.now))
             (output.new ≡ output.old) result
     }
 {

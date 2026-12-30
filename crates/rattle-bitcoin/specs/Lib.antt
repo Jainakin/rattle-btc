@@ -1,10 +1,11 @@
-from Prim.Native.Nat use ℕ
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from native.Bool use eqb, ltb
-from native.List use length
+from native.List use drop, drop_left, length, length-take_of_le, take, take_left
 from std.Bool use cond
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 abbrev pub encode : ℕ → List ℕ
 encode n =
@@ -29,3 +30,20 @@ decode (tag ∷ body) =
       (cond (eqb tag 253) (wide 2 253 body)
         (cond (eqb tag 254) (wide 4 65536 body)
           (cond (eqb tag 255) (wide 8 4294967296 body) none)))
+
+abbrev pub field : List ℕ → ℕ → ℕ → List ℕ
+field input offset count = take count (drop offset input)
+
+abbrev pub store : List ℕ → ℕ → List ℕ → List ℕ
+store output offset bytes =
+    take offset output ++ (bytes ++ drop (length bytes) (drop offset output))
+
+pub read_after_write : (output : List ℕ) (offset : ℕ) (bytes : List ℕ)
+    → offset + length bytes ≤ length output
+    → field (store output offset bytes) offset (length bytes) ≡ bytes
+read_after_write output offset bytes fits =
+    let front = take offset output in
+    let back = drop (length bytes) (drop offset output) in
+    let size = length-take_of_le offset output omega in
+    let rest = ap (λ k. drop k (store output offset bytes)) (sym size) ∙ drop_left front (bytes ++ back) in
+    ap (take (length bytes)) rest ∙ take_left bytes back
