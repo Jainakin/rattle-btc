@@ -1,0 +1,40 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.rattle_bitcoin.specs.Amount use check
+from Rattle.rattle_coinselect.specs.Fees use vb_fee, vsize
+from Rattle.rattle_coinselect.types use InputPolicy, Replacement
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bump : Type 0
+Bump = Option (Replacement ℕ)
+
+abbrev pub larger : Option ℕ → Option ℕ → Option ℕ
+larger (some a) (some b) = some (cond (ltb a b) b a)
+larger _ _ = none
+
+-- Both charges use the new transaction's ceiling vsize, including change.
+abbrev pub minimum : ℕ → Bump → ℕ → Option ℕ
+minimum rate none wu = vb_fee rate (vsize wu)
+minimum rate (some r) wu = elim (vb_fee r.incremental_relay_rate (vsize wu)) [
+  | none ↦ none
+  | some extra ↦ larger (vb_fee rate (vsize wu)) (check (r.evicted_fees + extra))
+]
+
+abbrev pub eligible : InputPolicy → Bool → Bool
+eligible rule allow = not rule.excluded && (rule.confirmed || allow)
+
+-- Walk every original candidate position in order, consuming the matching
+-- selected index only when allowed. Skipping a required position fails.
+-- A drain cannot skip any eligible position. No indices may remain.
+abbrev pub covers : List InputPolicy → List ℕ → ℕ → Bool → Bool → Bool
+covers [] selected _ _ _ = eqb (length selected) 0
+covers (rule ∷ rest) [] i allow drain =
+    not (rule.required || (drain && eligible rule allow)) && covers rest [] (i + 1) allow drain
+covers (rule ∷ rest) (j ∷ tail) i allow drain =
+    cond (eqb i j)
+        (eligible rule allow && covers rest tail (i + 1) allow drain)
+        (not (rule.required || (drain && eligible rule allow))
+            && covers rest (j ∷ tail) (i + 1) allow drain)

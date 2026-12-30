@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Funding {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_coinselect.crate.given {𝓁} as given
+from Rattle.rattle_coinselect.specs.Funding use covers
+from std.Path use ◌≡◌
+
+abbrev pub funding-accepts : given.funding-accepts-given
+funding-accepts = record {
+    loop-rule = λ now. covers now.rule-iterator now.left.now now.position now.allow now.drain
+        ≡ covers now.rules.now now.indices.now 0 now.allow now.drain;
+}

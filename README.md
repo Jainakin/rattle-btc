@@ -351,6 +351,28 @@ Supply a change script you control. The selector checks the [funding
 rules](tasks/M3.T03.md) and relies on you for script validity and signed
 input sizes.
 
+## Selection policies
+
+Use [`select_with_policy`](crates/rattle-coinselect/src/funding.rt)
+to require or exclude particular inputs. Supply one `InputPolicy` per
+candidate in the same order. Mark each coin's confirmation status.
+A required input must be eligible, even when another input already
+covers the payments. A conflict returns `InvalidRequest`.
+
+- For ordinary funding, the selector takes required inputs first and
+  adds eligible inputs in caller order until funded. An optional input
+  must contribute more than the increase in fees.
+- Set `drain_all` to spend every eligible input. The payment list can
+  then be empty. The remaining value must fund a positive non-dust
+  output to your script. Retrieve that output from `Draw.change`.
+- For a replacement, supply the sum of the fees being evicted and
+  the node's incremental relay rate in `Replacement`. The selector
+  computes the higher of the requested fee and the replacement minimum
+  for the final transaction size.
+
+See [M3.T04](tasks/M3.T04.md) for examples and the limits of the
+replacement fee check.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

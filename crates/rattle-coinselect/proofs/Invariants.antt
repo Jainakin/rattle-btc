@@ -1,5 +1,7 @@
 pub mod Unique
 pub mod Selection
+pub mod Funding
 
 pub from Unique use *
 pub from Selection use *
+pub from Funding use *
