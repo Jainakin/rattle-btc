@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Ripe {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.rattle_bitcoin.crate.needs {𝓁} as needs
+from Rattle.rattle_bitcoin.specs.Ripe use combine, compress, left, right, round, step
+from native.List use get_elem?-eq-get_or
+from std.List use zip, zip_with
+
+pub ripe-step-returns : needs.ripe-step-returns-goal
+unfolding step
+ripe-step-returns known = grind (get_elem?-eq-get_or)
+
+pub ripe-round-returns : needs.ripe-round-returns-goal
+unfolding round
+ripe-round-returns known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    rw empty at known.loop-item.invariant
+
+pub ripe-left-returns : needs.ripe-left-returns-goal
+unfolding left zip zip_with
+ripe-left-returns known = grind_qf
+
+pub ripe-right-returns : needs.ripe-right-returns-goal
+unfolding right zip zip_with
+ripe-right-returns known = grind_qf
+
+pub ripe-combine-returns : needs.ripe-combine-returns-goal
+unfolding combine
+ripe-combine-returns known = grind (get_elem?-eq-get_or)
+
+pub ripe-compress-returns : needs.ripe-compress-returns-goal
+unfolding compress
+ripe-compress-returns known = grind_qf

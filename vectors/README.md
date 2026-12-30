@@ -46,3 +46,54 @@ allocation size.
 [rules]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/serialize.h#L301-L363
 [rust]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/consensus_encoding/src/compact_size.rs
 [license]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/COPYING
+
+## Hashes and Merkle trees
+
+[digests.csv](hashes/digests.csv) contains input bytes and digest bytes in
+hex. Tags use ASCII. An empty input field means zero bytes. The [Rust
+tests](../differential/tests/hashes.rs) compare raw bytes with the [Rattle
+process](../differential/hashes/src/main.rt).
+
+Bitcoin Core at `361336edc54e2215eb48f2f0bbd8974327817145` supplies the
+following cases under its [MIT license](compact-size/COPYING).
+
+- SHA-256 and RIPEMD-160 use the 0, 3, 56, 63 and 64 byte cases from the
+  [Core digest tests][crypto]. We encoded the input strings as hex without
+  the C++ terminator and kept the expected digests unchanged.
+- SHA-256d uses the [mainnet genesis header][genesis]. We serialized
+  version 1, 32 zero bytes, the Merkle root, time 1231006505, target bits
+  `0x1d00ffff` and nonce 2083236893. Each integer takes four little-endian
+  bytes. We reversed Core's displayed Merkle root and block hash to get
+  the header bytes and expected digest, respectively.
+- The [Merkle example][merkle] labels six leaves 1 through 6. We hashed
+  each one-byte label twice with SHA-256. Python's `hashlib` gave the
+  root `df316ddf151a6d7f65a868df97de2168ed674371119b038bb97c9926b3f7948d`
+  after double hashing each pair in order and repeating the last node at
+  odd widths. Appending leaves 5 and 6 sets Core's mutation flag. The
+  test expects rejection. Equal leaves across a pair boundary are valid
+  if every real sibling pair differs.
+
+[BIP340 vector 0][bip340-vectors] comes from bitcoin/bips at
+`3410119719cea7e2f5703393719aa7e907b9da4c`. We use [CC0-1.0][bip340-license]
+for the test data. For `BIP0340/aux`, we used the 32 zero bytes in
+`aux_rand`. For `BIP0340/challenge`, we concatenated the first 32 signature
+bytes, the public key and the message. We used Python's `hashlib` to
+compute the [reference tagged digest][bip340-hash] before any scalar
+reduction. Each input starts with two copies of the SHA-256 digest of
+its tag. The CSV stores the message before this prefix.
+
+The HASH160 of `abc` is a local case. Python's `hashlib` computed RIPEMD-160
+over the raw SHA-256 digest. The generated cases use [bitcoin_hashes][hashes]
+at `0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb` under
+[CC0-1.0][hashes-license]. The Rust tests check padding on both sides
+of 56 and 120 bytes, complete blocks and trees of up to 128 leaves.
+The 4096-byte payload limit applies to the test process.
+
+[crypto]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/crypto_tests.cpp#L380-L425
+[genesis]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp#L158-L161
+[merkle]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/merkle.cpp#L14-L68
+[bip340-vectors]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340/test-vectors.csv#L2
+[bip340-license]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340.mediawiki#L286-L291
+[bip340-hash]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340/reference.py#L24-L26
+[hashes]: https://github.com/rust-bitcoin/rust-bitcoin/tree/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/hashes
+[hashes-license]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/LICENSE

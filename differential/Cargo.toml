@@ -8,3 +8,8 @@ publish = false
 git = "https://github.com/rust-bitcoin/rust-bitcoin"
 rev = "0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb"
 default-features = false
+
+[dev-dependencies.bitcoin_hashes]
+git = "https://github.com/rust-bitcoin/rust-bitcoin"
+rev = "0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb"
+default-features = false

@@ -1,3 +1,8 @@
+pub mod Sha
+pub mod Ripe
+pub mod Hash
+pub mod Merkle
+
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from native.Bool use eqb, ltb

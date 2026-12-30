@@ -1,0 +1,64 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_big_endian, of_little_endian
+from Rattle.core.specs.Sequences.Slice.Nested use flattened, rows
+use Rattle.rattle_bitcoin.specs.Ripe as ripe
+use Rattle.rattle_bitcoin.specs.Sha as sha
+from native.List use length, replicate, take
+from std.List use List, [], foldl, map, ◌++◌, ◌∷◌
+
+abbrev pub pad : List ℕ → List ℕ → List ℕ
+pad input bits =
+    let zeros = (119 - length input % 64) % 64 in
+    ((input ++ [ 128 ]) ++ replicate zeros 0) ++ bits
+
+abbrev pub blocks : List ℕ → List (List ℕ)
+blocks bytes =
+    let count = length bytes / 64 in
+    rows 64 count (take (count * 64) bytes)
+
+abbrev pub words : (List ℕ → ℕ) → List ℕ → List ℕ
+words read block = map read (rows 4 16 (take 64 block))
+
+abbrev pub sha_words : List ℕ → List ℕ
+sha_words = words of_big_endian
+
+abbrev pub ripe_words : List ℕ → List ℕ
+ripe_words = words of_little_endian
+
+abbrev pub sha_initial : List ℕ
+sha_initial = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+]
+
+abbrev pub ripe_initial : List ℕ
+ripe_initial = [ 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0 ]
+
+abbrev pub sha_step : List ℕ → List ℕ → List ℕ
+sha_step state block = sha.compress state (sha_words block)
+
+abbrev pub ripe_step : List ℕ → List ℕ → List ℕ
+ripe_step state block = ripe.compress state (ripe_words block)
+
+abbrev pub sha256 : List ℕ → List ℕ
+sha256 input =
+    let message = pad input (big_endian 8 (length input * 8)) in
+    let state = foldl sha_step sha_initial (blocks message) in
+    flattened (map (big_endian 4) state)
+
+abbrev pub ripemd160 : List ℕ → List ℕ
+ripemd160 input =
+    let message = pad input (little_endian 8 (length input * 8)) in
+    let state = foldl ripe_step ripe_initial (blocks message) in
+    flattened (map (little_endian 4) state)
+
+abbrev pub sha256d : List ℕ → List ℕ
+sha256d input = sha256 (sha256 input)
+
+abbrev pub hash160 : List ℕ → List ℕ
+hash160 input = ripemd160 (sha256 input)
+
+abbrev pub tagged_hash : List ℕ → List ℕ → List ℕ
+tagged_hash tag message =
+    let prefix = sha256 tag in
+    sha256 ((prefix ++ prefix) ++ message)

@@ -1,5 +1,6 @@
-use std::io::Write;
-use std::process::{Command, Stdio};
+mod common;
+
+use std::process::Command;
 
 use bitcoin_consensus_encoding::{
     check_encoder, decode_from_slice_with_decoder, CompactSizeDecoder, CompactSizeEncoder,
@@ -10,23 +11,8 @@ const CORE_253: &[u8; 3] = include_bytes!("../../vectors/compact-size/253.bin");
 const BINARY: &str = "../bazel-bin/differential/compact_size";
 
 // Uppercase encodes a big-endian integer, lowercase decodes consensus bytes.
-// Exit 2 rejects an input. A crash or an I/O error must fail the test.
 fn compare(op: u8, input: &[u8], expected: Option<&[u8]>) {
-    let mut child = Command::new(BINARY)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("build //differential:compact_size first");
-    let request = [&[op][..], input].concat();
-    child.stdin.take().unwrap().write_all(&request).unwrap();
-    let output = child.wait_with_output().unwrap();
-    let code = if expected.is_some() { 0 } else { 2 };
-    assert_eq!(output.status.code(), Some(code), "request {request:02x?}");
-    assert_eq!(
-        output.stdout,
-        expected.unwrap_or_default(),
-        "request {request:02x?}"
-    );
+    common::compare(BINARY, op, input, expected);
 }
 
 #[test]

@@ -16,8 +16,18 @@ version = "0.7.0"
 source = "git+https://github.com/rust-bitcoin/rust-bitcoin?rev=0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb#0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb"
 
 [[package]]
+name = "bitcoin_hashes"
+version = "1.2.0"
+source = "git+https://github.com/rust-bitcoin/rust-bitcoin?rev=0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb#0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb"
+dependencies = [
+ "bitcoin-consensus-encoding",
+ "bitcoin-internals",
+]
+
+[[package]]
 name = "rattle-btc-differential"
 version = "0.1.0"
 dependencies = [
  "bitcoin-consensus-encoding",
+ "bitcoin_hashes",
 ]

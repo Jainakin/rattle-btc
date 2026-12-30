@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Merkle {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Merkle use Row, pairs
+from RattleOwnership.References use RefValue
+from native.List use length
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub merkle-reduce : given.merkle-reduce-given
+merkle-reduce = record {
+    loop-rest = λ now.
+        (2 * length now.parents + length now.rest.now ≡ length now.args.nodes.now)
+        × (pairs now.rest.now now.parents ≡ pairs now.args.nodes.now []);
+    loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub merkle-ascend-size : RefValue Row → ℕ
+merkle-ascend-size nodes = length nodes.now
+
+abbrev pub merkle-ascend : (ghosts : _) → given.merkle-ascend-given ghosts
+merkle-ascend ghosts = record {
+    ascend-ghosts = record { levels = ghosts.levels - 1 };
+}
+
+abbrev pub merkle-merkle_root-ascend-ghosts : given.merkle-merkle_root-ascend-ghosts-given
+merkle-merkle_root-ascend-ghosts args = record { levels = length args.leaves.now }

@@ -1,0 +1,76 @@
+use crate::parent;
+
+ghost { from Prim.Native.Nat use suc };
+ghost { use Rattle.rattle_bitcoin.specs.Merkle as tree };
+
+/// Hashes are in internal byte order. An empty tree has a zero root.
+/// Equal siblings at any level make the tree invalid.
+pub fn merkle_root(leaves: &[[u8; 32]]) -> Option<[u8; 32]>
+    ensures { result ≡ tree.root leaves.now }
+{
+    ascend(leaves)
+}
+
+fn ascend(nodes: &[[u8; 32]]) -> Option<[u8; 32]>
+    ghost levels: { ℕ }
+    requires { length nodes.now ≤ levels }
+    ensures { result ≡ tree.within (suc levels) nodes.now }
+{
+    let Some((first, rest)) = nodes.split_first() else {
+        return Some([0; 32]);
+    };
+    if rest.is_empty() {
+        return Some(*first);
+    }
+    let parents = reduce(nodes)?;
+    ascend(parents.as_slice())
+}
+
+fn reduce(nodes: &[[u8; 32]]) -> Option<Vec<[u8; 32]>>
+    requires { 1 < length nodes.now }
+    ensures hashes { result ≡ tree.pairs nodes.now [] }
+    ensures progress { elim result [ Some row ↦ length row < length nodes.now | None ↦ ⊤ ] }
+{
+    let width = nodes.len();
+    let mut parents = Vec::with_capacity(width / 2 + width % 2);
+    let mut rest = nodes;
+    while let Some((left, after)) = rest.split_first() {
+        let Some((right, tail)) = after.split_first() else {
+            parents.push(parent(*left, *left));
+            return Some(parents);
+        };
+        if *left == *right {
+            return None;
+        }
+        parents.push(parent(*left, *right));
+        rest = tail;
+    }
+    Some(parents)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merkle_root;
+
+    #[test]
+    fn distinguishes_padding_from_equal_siblings() -> u8 {
+        let (a, b, c) = ([0u8; 32], [1u8; 32], [2u8; 32]);
+        // SHA256d(SHA256d(a || b) || SHA256d(c || c)), computed with Python hashlib.
+        let expected: [u8; 32] = [
+            0xd6, 0x38, 0x46, 0x40, 0x76, 0x2f, 0x79, 0x7e,
+            0xde, 0x7e, 0x7f, 0x13, 0x83, 0x92, 0x22, 0xf9,
+            0x45, 0x22, 0x72, 0x80, 0x99, 0x32, 0xcc, 0x60,
+            0x89, 0xf7, 0x01, 0x33, 0x1d, 0xf4, 0x55, 0x2d,
+        ];
+        if merkle_root(&[a, b, c]) != Some(expected) {
+            return 1;
+        }
+        if merkle_root(&[a, b, c, c]).is_some() {
+            return 2;
+        }
+        if merkle_root(&[a, b, a, b]).is_some() {
+            return 3;
+        }
+        0
+    }
+}

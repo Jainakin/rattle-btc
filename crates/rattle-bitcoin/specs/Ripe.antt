@@ -1,0 +1,80 @@
+-- RIPEMD-160, https://homes.esat.kuleuven.be/~bosselae/ripemd/rmd160.txt
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use rotate_left
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use cond
+from std.List use List, [], foldl, zip, ◌∷◌
+
+abbrev pub add : ℕ → ℕ → ℕ
+add x y = (x + y) % 2 ^ 32
+
+abbrev pub mix : (phase x y z : ℕ) → ℕ
+mix phase x y z =
+    cond (eqb phase 0) (bit_xor (bit_xor x y) z)
+      (cond (eqb phase 1) (bit_or (bit_and x y) (bit_and (2 ^ 32 - 1 - x) z))
+        (cond (eqb phase 2) (bit_xor (bit_or x (2 ^ 32 - 1 - y)) z)
+          (cond (eqb phase 3) (bit_or (bit_and x z) (bit_and y (2 ^ 32 - 1 - z)))
+            (bit_xor x (bit_or y (2 ^ 32 - 1 - z))))))
+
+unfoldable pub step : List ℕ → ℕ → ℕ → List ℕ → ℕ × ℕ → List ℕ
+step words phase k state item =
+    let a = get_or state 0 0 in
+    let b = get_or state 1 0 in
+    let c = get_or state 2 0 in
+    let d = get_or state 3 0 in
+    let e = get_or state 4 0 in
+    let word = get_or words (item.0 % 16) 0 in
+    let t = add (add (add a (mix phase b c d)) word) k in
+    [ e, add (rotate_left 32 t item.1) e, b, rotate_left 32 c 10, d ]
+
+unfoldable pub round : List ℕ → List ℕ → ℕ → ℕ → List (ℕ × ℕ) → List ℕ
+round state words phase k schedule = foldl (step words phase k) state schedule
+
+-- Each pair of rows gives r(j) and s(j), or r'(j) and s'(j) for the right lane.
+unfoldable pub left : List ℕ → List ℕ → List ℕ
+left state words =
+    let a = round state words 0 0 (zip
+      [ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 ]
+      [ 11, 14, 15, 12, 5, 8, 7, 9, 11, 13, 14, 15, 6, 7, 9, 8 ]) in
+    let b = round a words 1 0x5A827999 (zip
+      [ 7, 4, 13, 1, 10, 6, 15, 3, 12, 0, 9, 5, 2, 14, 11, 8 ]
+      [ 7, 6, 8, 13, 11, 9, 7, 15, 7, 12, 15, 9, 11, 7, 13, 12 ]) in
+    let c = round b words 2 0x6ED9EBA1 (zip
+      [ 3, 10, 14, 4, 9, 15, 8, 1, 2, 7, 0, 6, 13, 11, 5, 12 ]
+      [ 11, 13, 6, 7, 14, 9, 13, 15, 14, 8, 13, 6, 5, 12, 7, 5 ]) in
+    let d = round c words 3 0x8F1BBCDC (zip
+      [ 1, 9, 11, 10, 0, 8, 12, 4, 13, 3, 7, 15, 14, 5, 6, 2 ]
+      [ 11, 12, 14, 15, 14, 15, 9, 8, 9, 14, 5, 6, 8, 6, 5, 12 ]) in
+    round d words 4 0xA953FD4E (zip
+      [ 4, 0, 5, 9, 7, 12, 2, 10, 14, 1, 3, 8, 11, 6, 15, 13 ]
+      [ 9, 15, 5, 11, 6, 8, 13, 12, 5, 12, 13, 14, 11, 8, 5, 6 ])
+
+unfoldable pub right : List ℕ → List ℕ → List ℕ
+right state words =
+    let a = round state words 4 0x50A28BE6 (zip
+      [ 5, 14, 7, 0, 9, 2, 11, 4, 13, 6, 15, 8, 1, 10, 3, 12 ]
+      [ 8, 9, 9, 11, 13, 15, 15, 5, 7, 7, 8, 11, 14, 14, 12, 6 ]) in
+    let b = round a words 3 0x5C4DD124 (zip
+      [ 6, 11, 3, 7, 0, 13, 5, 10, 14, 15, 8, 12, 4, 9, 1, 2 ]
+      [ 9, 13, 15, 7, 12, 8, 9, 11, 7, 7, 12, 7, 6, 15, 13, 11 ]) in
+    let c = round b words 2 0x6D703EF3 (zip
+      [ 15, 5, 1, 3, 7, 14, 6, 9, 11, 8, 12, 2, 10, 0, 4, 13 ]
+      [ 9, 7, 15, 11, 8, 6, 6, 14, 12, 13, 5, 14, 13, 13, 7, 5 ]) in
+    let d = round c words 1 0x7A6D76E9 (zip
+      [ 8, 6, 4, 1, 3, 11, 15, 0, 5, 12, 2, 13, 9, 7, 10, 14 ]
+      [ 15, 5, 8, 11, 14, 14, 6, 14, 6, 9, 12, 9, 12, 5, 15, 8 ]) in
+    round d words 0 0 (zip
+      [ 12, 15, 10, 4, 1, 5, 8, 7, 6, 2, 13, 14, 0, 3, 9, 11 ]
+      [ 8, 5, 12, 9, 12, 5, 14, 6, 8, 13, 6, 5, 15, 13, 11, 11 ])
+
+unfoldable pub combine : List ℕ → List ℕ → List ℕ → List ℕ
+combine h l r =
+    [ add (add (get_or h 1 0) (get_or l 2 0)) (get_or r 3 0),
+      add (add (get_or h 2 0) (get_or l 3 0)) (get_or r 4 0),
+      add (add (get_or h 3 0) (get_or l 4 0)) (get_or r 0 0),
+      add (add (get_or h 4 0) (get_or l 0 0)) (get_or r 1 0),
+      add (add (get_or h 0 0) (get_or l 1 0)) (get_or r 2 0) ]
+
+unfoldable pub compress : List ℕ → List ℕ → List ℕ
+compress state words = combine state (left state words) (right state words)

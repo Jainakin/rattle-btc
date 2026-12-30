@@ -1,0 +1,52 @@
+//! Display bytes follow the order of the hexadecimal digits shown by Bitcoin Core.
+
+ghost { from std.List use reverse };
+
+fn reversed(mut bytes: [u8; 32]) -> [u8; 32]
+    ensures order { result ≡ reverse bytes }
+    ensures round_trip { reverse result ≡ bytes }
+{
+    bytes.as_mut_slice().reverse();
+    bytes
+}
+
+macro_rules! identifier {
+    ($name:ident) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct $name {
+            bytes: [u8; 32],
+        }
+
+        impl $name {
+            pub fn from_internal(bytes: [u8; 32]) -> Self
+                ensures { result.bytes ≡ bytes }
+            {
+                Self { bytes }
+            }
+
+            pub fn from_display(bytes: [u8; 32]) -> Self
+                ensures order { result.bytes ≡ reverse bytes }
+                ensures round_trip { reverse result.bytes ≡ bytes }
+            {
+                Self { bytes: reversed(bytes) }
+            }
+
+            pub fn to_internal(self) -> [u8; 32]
+                ensures { result ≡ self.bytes }
+            {
+                self.bytes
+            }
+
+            pub fn to_display(self) -> [u8; 32]
+                ensures order { result ≡ reverse self.bytes }
+                ensures round_trip { reverse result ≡ self.bytes }
+            {
+                reversed(self.bytes)
+            }
+        }
+    };
+}
+
+identifier!(Txid);
+identifier!(Wtxid);
+identifier!(BlockHash);

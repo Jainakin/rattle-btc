@@ -1,0 +1,118 @@
+//! RIPEMD-160 compression. Each schedule pairs a message word index with a left rotation.
+
+ghost { use Rattle.rattle_bitcoin.specs.Ripe as twin };
+
+fn mix(phase: u8, x: u32, y: u32, z: u32) -> u32
+    ensures { result ≡ twin.mix phase x y z }
+{
+    if phase == 0 {
+        return x ^ y ^ z;
+    }
+    if phase == 1 {
+        return (x & y) | (!x & z);
+    }
+    if phase == 2 {
+        return (x | !y) ^ z;
+    }
+    if phase == 3 {
+        return (x & z) | (y & !z);
+    }
+    x ^ (y | !z)
+}
+
+fn step(state: [u32; 5], words: &[u32; 16], phase: u8, k: u32, item: (u8, u8)) -> [u32; 5]
+    ensures { result ≡ twin.step words.now phase k state item }
+{
+    let a = state[0];
+    let b = state[1];
+    let c = state[2];
+    let d = state[3];
+    let e = state[4];
+    let word = words[(item.0 % 16) as usize];
+    let t = a.wrapping_add(mix(phase, b, c, d)).wrapping_add(word).wrapping_add(k);
+    [e, t.rotate_left(item.1 as u32).wrapping_add(e), b, c.rotate_left(10), d]
+}
+
+fn round(
+    state: [u32; 5],
+    words: &[u32; 16],
+    phase: u8,
+    k: u32,
+    schedule: &[(u8, u8)],
+) -> [u32; 5]
+    ensures { result ≡ twin.round state words.now phase k schedule.now }
+{
+    let mut current = state;
+    for &item in schedule {
+        current = step(current, words, phase, k, item);
+    }
+    current
+}
+
+fn left(state: [u32; 5], words: &[u32; 16]) -> [u32; 5]
+    ensures { result ≡ twin.left state words.now }
+{
+    let a = round(state, words, 0, 0x00000000, &[
+        (0, 11), (1, 14), (2, 15), (3, 12), (4, 5), (5, 8), (6, 7), (7, 9),
+        (8, 11), (9, 13), (10, 14), (11, 15), (12, 6), (13, 7), (14, 9), (15, 8),
+    ]);
+    let b = round(a, words, 1, 0x5A827999, &[
+        (7, 7), (4, 6), (13, 8), (1, 13), (10, 11), (6, 9), (15, 7), (3, 15),
+        (12, 7), (0, 12), (9, 15), (5, 9), (2, 11), (14, 7), (11, 13), (8, 12),
+    ]);
+    let c = round(b, words, 2, 0x6ED9EBA1, &[
+        (3, 11), (10, 13), (14, 6), (4, 7), (9, 14), (15, 9), (8, 13), (1, 15),
+        (2, 14), (7, 8), (0, 13), (6, 6), (13, 5), (11, 12), (5, 7), (12, 5),
+    ]);
+    let d = round(c, words, 3, 0x8F1BBCDC, &[
+        (1, 11), (9, 12), (11, 14), (10, 15), (0, 14), (8, 15), (12, 9), (4, 8),
+        (13, 9), (3, 14), (7, 5), (15, 6), (14, 8), (5, 6), (6, 5), (2, 12),
+    ]);
+    round(d, words, 4, 0xA953FD4E, &[
+        (4, 9), (0, 15), (5, 5), (9, 11), (7, 6), (12, 8), (2, 13), (10, 12),
+        (14, 5), (1, 12), (3, 13), (8, 14), (11, 11), (6, 8), (15, 5), (13, 6),
+    ])
+}
+
+fn right(state: [u32; 5], words: &[u32; 16]) -> [u32; 5]
+    ensures { result ≡ twin.right state words.now }
+{
+    let a = round(state, words, 4, 0x50A28BE6, &[
+        (5, 8), (14, 9), (7, 9), (0, 11), (9, 13), (2, 15), (11, 15), (4, 5),
+        (13, 7), (6, 7), (15, 8), (8, 11), (1, 14), (10, 14), (3, 12), (12, 6),
+    ]);
+    let b = round(a, words, 3, 0x5C4DD124, &[
+        (6, 9), (11, 13), (3, 15), (7, 7), (0, 12), (13, 8), (5, 9), (10, 11),
+        (14, 7), (15, 7), (8, 12), (12, 7), (4, 6), (9, 15), (1, 13), (2, 11),
+    ]);
+    let c = round(b, words, 2, 0x6D703EF3, &[
+        (15, 9), (5, 7), (1, 15), (3, 11), (7, 8), (14, 6), (6, 6), (9, 14),
+        (11, 12), (8, 13), (12, 5), (2, 14), (10, 13), (0, 13), (4, 7), (13, 5),
+    ]);
+    let d = round(c, words, 1, 0x7A6D76E9, &[
+        (8, 15), (6, 5), (4, 8), (1, 11), (3, 14), (11, 14), (15, 6), (0, 14),
+        (5, 6), (12, 9), (2, 12), (13, 9), (9, 12), (7, 5), (10, 15), (14, 8),
+    ]);
+    round(d, words, 0, 0x00000000, &[
+        (12, 8), (15, 5), (10, 12), (4, 9), (1, 12), (5, 5), (8, 14), (7, 6),
+        (6, 8), (2, 13), (13, 6), (14, 5), (0, 15), (3, 13), (9, 11), (11, 11),
+    ])
+}
+
+fn combine(h: [u32; 5], l: [u32; 5], r: [u32; 5]) -> [u32; 5]
+    ensures { result ≡ twin.combine h l r }
+{
+    [
+        h[1].wrapping_add(l[2]).wrapping_add(r[3]),
+        h[2].wrapping_add(l[3]).wrapping_add(r[4]),
+        h[3].wrapping_add(l[4]).wrapping_add(r[0]),
+        h[4].wrapping_add(l[0]).wrapping_add(r[1]),
+        h[0].wrapping_add(l[1]).wrapping_add(r[2]),
+    ]
+}
+
+pub(crate) fn compress(state: [u32; 5], words: [u32; 16]) -> [u32; 5]
+    ensures { result ≡ twin.compress state words }
+{
+    combine(state, left(state, &words), right(state, &words))
+}

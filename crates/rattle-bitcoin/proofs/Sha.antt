@@ -1,0 +1,49 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sha {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+use Rattle.rattle_bitcoin.crate.needs {𝓁} as needs
+from Rattle.rattle_bitcoin.specs.Sha use advance, combine, compress, constants, extend, round, rounds, temp1, temp2
+from native.List use get_elem?-eq-get_or
+from std.List use List
+from std.Path use ap
+
+pub sha-extend-returns : needs.sha-extend-returns-goal
+unfolding extend
+sha-extend-returns known = grind_qf
+
+pub sha-advance-returns : needs.sha-advance-returns-goal
+unfolding advance
+sha-advance-returns known = grind (get_elem?-eq-get_or known.args.w 0)
+
+pub sha-temp1-returns : needs.sha-temp1-returns-goal
+unfolding temp1
+sha-temp1-returns known = grind_qf
+
+pub sha-temp2-returns : needs.sha-temp2-returns-goal
+unfolding temp2
+sha-temp2-returns known = grind_qf
+
+pub sha-round-returns : needs.sha-round-returns-goal
+unfolding round
+sha-round-returns known =
+    grind (get_elem?-eq-get_or known.args.s 0, get_elem?-eq-get_or known.args.w 0)
+
+pub sha-rounds-loop-k-preserved : needs.sha-rounds-loop-k-preserved-goal
+sha-rounds-loop-k-preserved known =
+    let first = rw known.in-Some.is at known.next.ensures.value.lower in
+    let before = rw first at known.loop-k.invariant in grind_qf
+
+pub sha-rounds-returns : needs.sha-rounds-returns-goal
+unfolding rounds
+sha-rounds-returns known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    ap (λ (pair : List ℕ × List ℕ). pair.0) (rw empty at known.loop-k.invariant)
+
+pub sha-combine-returns : needs.sha-combine-returns-goal
+unfolding combine
+sha-combine-returns known =
+    grind (get_elem?-eq-get_or known.args.state 0, get_elem?-eq-get_or known.args.work 0)
+
+pub sha-compress-returns : needs.sha-compress-returns-goal
+unfolding compress constants
+sha-compress-returns known = grind_qf

@@ -1,0 +1,33 @@
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.rattle_bitcoin.specs.Hash use sha256d
+from native.Bool use eqb
+from native.List use length, replicate
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Row : Type 0
+Row = List (List ℕ)
+
+-- Only two real siblings can invalidate a row. A lone last node pairs with itself.
+abbrev pub pairs : Row → Row → Option Row
+pairs [] done = some done
+pairs (left ∷ []) done = some (done ++ [ sha256d (left ++ left) ])
+pairs (left ∷ right ∷ rest) done =
+    cond (list_eq (λ x y. is_eq (nat_cmp x y)) left right) none
+      (pairs rest (done ++ [ sha256d (left ++ right) ]))
+
+-- Each reduction of at least two nodes strictly shortens the row.
+abbrev pub within : ℕ → Row → Option (List ℕ)
+within zero _ = none
+within (suc _) [] = some (replicate 32 0)
+within (suc remaining) (first ∷ rest) =
+    cond (eqb (length rest) 0) (some first)
+      (elim (pairs (first ∷ rest) []) [
+        | none ↦ none
+        | some parents ↦ within remaining parents
+      ])
+
+abbrev pub root : Row → Option (List ℕ)
+root leaves = within (suc (length leaves)) leaves

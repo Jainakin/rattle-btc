@@ -27,8 +27,8 @@ Each library target sets its own visibility because
 Only BDK can import the middle four from another package. BDK itself is
 private. The generated public source file groups do not provide library
 targets. All six crates use the same pinned Rattle standard library because
-the Bitcoin API exposes its types. The differential binary can import
-Bitcoin directly. It exchanges bytes with Rust over pipes. Rust and Core
+the Bitcoin API exposes its types. The differential binaries import
+Bitcoin directly and exchange bytes with Rust over pipes. Rust and Core
 run as separate processes outside the proofs.
 
 ## Pinned toolchain
@@ -68,9 +68,9 @@ read-only repository access and publishes no packages.
 3. [The full gates](scripts/gates.py) run `bazel build //...` and `bazel test //...`.
    [The byte library](smoke/byte) proves that `echo` returns its input for every
    byte. `//smoke/byte:byte_test` checks 0, 42 and 255.
-4. [Rust differential tests](differential/tests/compact_size.rs) run the
-   [Rattle binary](differential/src/main.rt) on [Core fixtures](vectors/README.md),
-   generated integers and malformed byte strings. They check the full output
+4. Rust tests run the [serialization](differential/tests/compact_size.rs)
+   and [hash](differential/tests/hashes.rs) binaries on [independent fixtures](vectors/README.md),
+   generated inputs and malformed requests. They check the full output
    and distinguish a rejected input from an I/O error or a crash. Cargo uses
    the [locked revisions](differential/Cargo.lock) with incremental compilation
    off. See the [dependency review](tasks/M0.T02.md#dependency-review) for
@@ -92,6 +92,26 @@ contracts require decoding their output to return the input. The decoder
 contracts require every accepted slice to equal the encoding of its value.
 That gives one canonical encoding per value. The process protocol and the
 external oracles have test coverage only.
+
+## Hashes and Merkle trees
+
+[The digest functions](crates/rattle-bitcoin/src/digest.rt) accept complete
+byte slices. SHA-256d hashes twice with SHA-256. HASH160 applies RIPEMD-160
+to the SHA-256 digest. For [BIP340](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340.mediawiki#L120),
+pass the UTF-8 tag bytes and message separately to `tagged_hash`. The input
+to each hash must be shorter than 2⁶¹ bytes, including the 64-byte prefix
+of the final tagged hash. The implementation allocates a padded message.
+
+[Txid, Wtxid and BlockHash](crates/rattle-bitcoin/src/identifiers.rt)
+store 32 internal bytes. Use `to_display` before hex formatting and
+`from_display` after hex parsing. Each reverses byte order once.
+
+[`merkle_root`](crates/rattle-bitcoin/src/merkle.rt) takes internal bytes.
+An empty tree has an all-zero root. An unpaired final node pairs with
+itself. Two equal siblings already present at any level yield `None`.
+See [the task](tasks/M1.T02.md) for the proof scope and test oracle.
+
+## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of
 `core`, `alloc` and `std` from their crate proofs. The compiler

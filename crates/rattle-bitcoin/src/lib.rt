@@ -1,7 +1,17 @@
 #![total]
 
 mod bounded;
+mod digest;
+mod identifiers;
+mod merkle;
+mod ripe;
+mod sha;
+
+use digest::parent;
 pub use bounded::{read_bytes, write_bytes};
+pub use digest::{hash160, ripemd160, sha256, sha256d, tagged_hash};
+pub use identifiers::{BlockHash, Txid, Wtxid};
+pub use merkle::merkle_root;
 
 #[cfg(test)]
 mod tests;
