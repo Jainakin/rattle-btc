@@ -1,0 +1,29 @@
+from Prim.Native.Nat use ℕ
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, field
+from Rattle.rattle_psbt.types use Pair
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+
+-- Direct tags 0, 1 and 14..18 are funding and v2 transaction fields.
+-- All multi-byte types, proprietary pairs and unknown types survive too.
+abbrev pub keep : Bytes → Bool
+keep [] = false
+keep (tag ∷ _) = ltb tag 2 || (leb 14 tag && leb tag 18) || ltb 24 tag
+
+abbrev pub retain : List Pair → Pair → List Pair
+retain acc pair = cond (keep pair.key) (acc ++ [ pair ]) acc
+
+abbrev pub witness : List Bytes → Bytes
+witness stack = foldl field (encode (length stack)) stack
+
+abbrev pub add : List Pair → ℕ → Bytes → List Pair
+add acc tag value = acc ++ [ record { key = [ tag ]; value = value } ]
+
+abbrev pub finish : List Pair → Bytes → List Bytes → List Pair
+finish pairs script stack =
+    let kept = foldl retain [] pairs in
+    let first = cond (ltb 0 (length script)) (add kept 7 script) kept in
+    cond (ltb 0 (length stack)) (add first 8 (witness stack)) first

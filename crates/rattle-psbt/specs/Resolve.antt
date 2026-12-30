@@ -1,0 +1,19 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_bitcoin.specs.Sighash use tap_flag, tap_output
+from Rattle.rattle_psbt.specs.Update use lookup
+from Rattle.rattle_psbt.types use Map
+from native.Bool use ltb
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- ECDSA uses the six explicit modes. SINGLE must have a corresponding
+-- output, and a declared PSBT sighash commits to all four bytes.
+abbrev pub Mode : Map → ℕ → ℕ → ℕ → Type 0
+Mode input index outputs flag =
+    (ltb 0 flag ≡ true) × (tap_flag flag ≡ true) × (tap_output outputs index flag ≡ true)
+    × ((lookup [ 3 ] input.pairs ≡ none)
+        ⊎ (lookup [ 3 ] input.pairs ≡ some (little_endian 4 flag)))

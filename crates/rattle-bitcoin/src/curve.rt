@@ -452,7 +452,9 @@ fn coordinate(raw: [u8; 32]) -> bool
     hi < u128::MAX || lo < 0xffff_ffff_ffff_ffff_ffff_fffe_ffff_fc2f
 }
 
-fn low_s(raw: [u8; 32]) -> bool
+/// Whether a big-endian ECDSA S value is at most half the group order.
+/// This policy check alone does not establish scalar or signature validity.
+pub fn is_low_s(raw: [u8; 32]) -> bool
     ensures { result ≡ wire.low_s raw }
 {
     let (hi, lo) = halves(raw);
@@ -617,7 +619,7 @@ fn ecdsa_candidate(secret: [u8; 32], z: Scalar, nonce: [u8; 32]) -> Option<[u8; 
     let low = if subtract(s.limbs, other.limbs).1 { s } else { other };
     let first = bytes(r.limbs);
     let second = bytes(low.limbs);
-    if !scalar(first, true) || !scalar(second, true) || !low_s(second) {
+    if !scalar(first, true) || !scalar(second, true) || !is_low_s(second) {
         return None;
     }
     Some(compact(first, second))

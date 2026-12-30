@@ -727,3 +727,28 @@ Both versions use zero auxiliary bytes. The expected signatures include
 the sighash byte except for DEFAULT. [BIP341 uses BSD-3-Clause](BIP-NOTICES).
 
 [psbt341]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json#L224
+
+## PSBT finalization and extraction
+
+[BIP174][psbt174] lines 824 and 829 give the combined and final packets.
+[bip174.tx.hex](psbt/bip174.tx.hex) is the 628-byte network transaction
+on line 833. [The native Rust tests](../differential/tests/psbt_extract.rs)
+exchange both v0 and v2 encodings and compare the extracted bytes.
+For [BIP370][psbt370] lines 488 and 498, the tests add two synthetic
+1,000,000,000 sat P2WPKH prevouts for the public BIP174 line 806 test key.
+Rust signs with SIGHASH_ALL and sequences 0xfffffffe and 0xfffffffd.
+The resolved lock times are height 10,000 and timestamp 1,657,048,460.
+Each map also carries an unknown key and a proprietary key.
+
+[The nested P2WPKH test](../crates/rattle-psbt/src/resolve.rt) wraps the
+[BIP143 example](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L206-L250)
+as a v0 packet. It checks the published signed transaction and changes
+the 10 BTC prevout by one satoshi.
+
+[bip371-final.csv](psbt/bip371-final.csv) records the line number and
+transaction hex returned by Bitcoin Core 32.2 `finalizepsbt` for each
+signed [BIP371][psbt371] example. Run the RPC with the Base64 on lines
+220 and 236. The first spends by key. The second uses a single CHECKSIG
+leaf. [The tests](../differential/tests/psbt_final.rs) take the witness
+directly from each transaction and compare the full final packet.
+See [BIP notices](BIP-NOTICES) for the source licenses.

@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Extract {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Extract use every
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub extract-all_final : given.extract-all_final-given
+extract-all_final = record {
+    loop-input = λ now. every now.input-iterator ≡ every now.inputs.now;
+}
+
+abbrev pub extract-final_inputs : given.extract-final_inputs-given
+extract-final_inputs = record {
+    loop-input = λ now. length now.out + length now.input-iterator ≡ length now.tx.now.inputs;
+}

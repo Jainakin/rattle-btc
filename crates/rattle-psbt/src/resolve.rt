@@ -1,0 +1,278 @@
+//! Resolve standard ECDSA spends against the unsigned transaction.
+
+use crate::{Map, Scripts};
+use crate::wire::same_wire;
+use rattle_bitcoin::{
+    Address, Amount, PublicKey, ScriptClass, Transaction, TxOut, classify_script, decode_der,
+    encode_push, hash160, is_low_s, legacy_sighash, read_instruction, segwit_v0_sighash, verify_ecdsa_der,
+};
+
+ghost { use Rattle.rattle_bitcoin.specs.Classify as solver };
+ghost { use Rattle.rattle_bitcoin.specs.Der as der };
+ghost { use Rattle.rattle_psbt.specs.Resolve as resolve };
+
+fn mode(input: &Map, index: usize, outputs: usize, flag: u8) -> bool
+    ensures { result ≡ true → resolve.Mode input.now index outputs flag }
+{
+    if flag == 0 || (flag > 3 && (flag < 0x81 || flag > 0x83)) {
+        return false;
+    }
+    if (flag == 3 || flag == 0x83) && index >= outputs {
+        return false;
+    }
+    if let Some(declared) = input.get(&[3]) {
+        return same_wire(declared, &(flag as u32).to_le_bytes());
+    }
+    true
+}
+
+fn verify(
+    tx: &Transaction, index: usize, input: &Map, code: &[u8], amount: Option<Amount>,
+    key: PublicKey, signature: &[u8],
+) -> bool
+    ensures strict {
+        result ≡ true → elim (der.parse signature.now) [
+          | None ↦ ⊥
+          | Some it ↦ resolve.Mode input.now index (length tx.now.outputs) it.2
+        ]
+    }
+{
+    let Some((compact, flag)) = decode_der(signature) else { return false; };
+    if !mode(input, index, tx.outputs.len(), flag) {
+        return false;
+    }
+    // Core's standard flags require low S in addition to strict DER.
+    let (_, s) = compact.as_slice().split_at(32);
+    if !is_low_s(*s.as_array::<32>().unwrap()) {
+        return false;
+    }
+    let digest = match amount {
+        Some(value) => segwit_v0_sighash(tx, index, code, value, flag as u32),
+        None => legacy_sighash(tx, index, code, flag as u32),
+    };
+    let Some(hash) = digest else { return false; };
+    verify_ecdsa_der(key, hash, flag, signature)
+}
+
+fn threshold(op: u8, literal: &[u8]) -> usize
+    ensures { result ≡ solver.count op literal.now }
+    ensures { result ≤ 20 }
+{
+    if op >= 0x51 && op <= 0x60 {
+        return (op - 0x50) as usize;
+    }
+    if op == 1 && literal.len() == 1 && literal[0] >= 17 && literal[0] <= 20 {
+        return literal[0] as usize;
+    }
+    0
+}
+
+// A final stack is the only source of signatures once either final field exists.
+fn signature<'a>(
+    input: &'a Map, supplied: Option<&'a [Vec<u8>]>, position: usize, public: &[u8],
+) -> Option<&'a [u8]> {
+    if let Some(items) = supplied {
+        return Some(items.get(position)?.as_slice());
+    }
+    let mut key = Vec::from([2]);
+    key.extend_from_bytes(public);
+    input.get(key.as_slice())
+}
+
+fn multisig(
+    tx: &Transaction, index: usize, input: &Map, code: &[u8], amount: Option<Amount>,
+    supplied: Option<&[Vec<u8>]>, required: usize, keys: &[u8],
+) -> Option<Vec<Vec<u8>>>
+    ensures count {
+        elim result [ Some items ↦ length items ≡ required + 1 | None ↦ ⊤ ]
+    }
+{
+    let total = required.checked_add(1)?;
+    if let Some(items) = supplied {
+        if items.len() != total || !items.first()?.is_empty() {
+            return None;
+        }
+    }
+    let mut stack = Vec::from([Vec::<u8>::new()]);
+    // The M1 classifier established m, n and the complete key list. Require
+    // minimal key pushes and scan in script order, independent of map order.
+    let mut rest = keys;
+    for _step in keys {
+        let (_, raw, tail) = read_instruction(rest, true)?;
+        if raw.len() < 33 { break; }
+        if amount.is_some() && raw.len() != 33 { return None; }
+        let key = PublicKey::parse(raw)?;
+        if stack.len() < total {
+            if let Some(sig) = signature(input, supplied, stack.len(), raw) {
+                if verify(tx, index, input, code, amount, key, sig) {
+                    stack.push(sig.to_vec());
+                } else if supplied.is_none() {
+                    return None;
+                }
+                // On a final stack, retry the same signature at the next key.
+            }
+        }
+        rest = tail;
+    }
+    if stack.len() != total { return None; }
+    Some(stack)
+}
+
+fn key_hash(raw: &[u8], code: &[u8]) -> bool {
+    (raw.len() == 33 || raw.len() == 65)
+        && Address::P2pkh(hash160(raw)).script_pubkey().as_slice() == code
+}
+
+fn public_key<'a>(
+    input: &'a Map, supplied: Option<&'a [Vec<u8>]>, code: &[u8],
+) -> Option<&'a [u8]> {
+    if let Some(items) = supplied {
+        let raw = items.get(1)?.as_slice();
+        if !key_hash(raw, code) { return None; }
+        return Some(raw);
+    }
+    for pair in input.pairs.as_slice() {
+        let (tag, raw) = pair.key.as_slice().split_first()?;
+        if *tag == 2 && key_hash(raw, code) { return Some(raw); }
+    }
+    None
+}
+
+// The spent amount selects BIP143. Legacy signatures instead require the
+// full funding transaction, already checked against the outpoint.
+fn unlock(
+    tx: &Transaction, index: usize, input: &Map, code: &[u8], amount: Option<Amount>,
+    supplied: Option<&[Vec<u8>]>,
+) -> Option<Vec<Vec<u8>>> {
+    let kind = classify_script(code);
+    let raw = match kind {
+        ScriptClass::Multisig => {
+            let (op, literal, keys) = read_instruction(code, true)?;
+            let required = threshold(op, literal);
+            return multisig(tx, index, input, code, amount, supplied, required, keys);
+        }
+        ScriptClass::PubkeyHash => public_key(input, supplied, code)?,
+        ScriptClass::Pubkey => read_instruction(code, true)?.1,
+        _ => return None,
+    };
+    if amount.is_some() && raw.len() != 33 { return None; }
+    let sig = signature(input, supplied, 0, raw)?;
+    if !verify(tx, index, input, code, amount, PublicKey::parse(raw)?, sig) {
+        return None;
+    }
+    let mut stack = Vec::from([sig.to_vec()]);
+    if kind == ScriptClass::PubkeyHash { stack.push(raw.to_vec()); }
+    Some(stack)
+}
+
+fn pushes(script: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let mut items = Vec::new();
+    let mut rest = script;
+    for _step in script {
+        if rest.is_empty() { break; }
+        let (op, item, tail) = read_instruction(rest, true)?;
+        // At most twenty signatures, a CHECKMULTISIG dummy and a redeem script.
+        if op > 0x4e || item.len() > 520 || items.len() == 22 { return None; }
+        items.push(item.to_vec());
+        rest = tail;
+    }
+    Some(items)
+}
+
+// A completed P2SH or P2WSH input carries the script as its last stack item.
+// Any leftover PSBT script field must agree with that item.
+fn subscript<'a>(
+    field: Option<&'a [u8]>, supplied: Option<&'a [Vec<u8>]>,
+) -> Option<(&'a [u8], Option<&'a [Vec<u8>]>)> {
+    if let Some(items) = supplied {
+        let (last, args) = items.split_last()?;
+        if let Some(bytes) = field {
+            if bytes != last.as_slice() { return None; }
+        }
+        return Some((last.as_slice(), Some(args)));
+    }
+    Some((field?, None))
+}
+
+pub(crate) fn satisfy(
+    tx: &Transaction, index: usize, input: &Map, output: &TxOut, existing: Option<&Scripts>,
+) -> Option<Scripts> {
+    let pushed = match existing {
+        Some(finals) => pushes(finals.script_sig.as_slice())?,
+        None => Vec::new(),
+    };
+    let (legacy, witness) = match existing {
+        Some(finals) => (Some(pushed.as_slice()), Some(finals.witness.as_slice())),
+        None => (None, None),
+    };
+    let locking = output.script_pubkey.as_slice();
+    let wrapped = classify_script(locking) == ScriptClass::ScriptHash;
+    let (program, args) = if wrapped {
+        let (redeem, args) = subscript(input.get(&[4]), legacy)?;
+        if redeem.len() > 520 || Address::p2sh(redeem).script_pubkey().as_slice() != locking {
+            return None;
+        }
+        (redeem, args)
+    } else {
+        if input.get(&[4]).is_some() { return None; }
+        (locking, legacy)
+    };
+
+    let mut script_sig = Vec::new();
+    let stack = match Address::from_script(program) {
+        Some(Address::P2wsh(_)) => {
+            let (script, items) = subscript(input.get(&[5]), witness)?;
+            if script.len() > 10_000 || Address::p2wsh(script).script_pubkey().as_slice() != program {
+                return None;
+            }
+            let mut stack = unlock(tx, index, input, script, Some(output.value), items)?;
+            stack.push(script.to_vec());
+            stack
+        }
+        Some(Address::P2wpkh(hash)) => {
+            if input.get(&[5]).is_some() { return None; }
+            let code = Address::P2pkh(hash).script_pubkey();
+            unlock(tx, index, input, code.as_slice(), Some(output.value), witness)?
+        }
+        _ => {
+            if input.get(&[5]).is_some() || input.get(&[1]).is_some() || input.get(&[0]).is_none() {
+                return None;
+            }
+            let items = unlock(tx, index, input, program, None, args)?;
+            for item in items.as_slice() {
+                script_sig.extend_from_bytes(encode_push(item.as_slice())?.as_slice());
+            }
+            Vec::new()
+        }
+    };
+    if wrapped {
+        script_sig.extend_from_bytes(encode_push(program)?.as_slice());
+    }
+    Some(Scripts { script_sig, witness: stack })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Psbt, decode_base64};
+
+    // BIP143 P2SH-P2WPKH, lines 206-250. Wrap the unsigned transaction,
+    // 10 BTC witness UTXO, redeem script and published signature in v0.
+    #[test]
+    fn nested_key_hash_requires_both_finals_and_the_signed_amount() -> u8 {
+        let Some(raw) = decode_base64(b"cHNidP8BAHcBAAAAAdtrGyCqD9eyOIC+LsvUqYEwl0z0dI+2YJKsTTzrGlR3AQAAAAD+////Ari06wsAAAAAGXapFKRXtoTX8NU5pGpFu8BD81tZ0NljiKwACK8vAAAAABl2qRT9Jwse5qvK6pf+p60EAui9itbXfIiskgQAAAABASAAypo7AAAAABepFEcz83z024b7wu/tJQC09OSfMSAjhwEEFgAUeQkZchhsRJ6x3tIreOQNAJvfAIkiAgOtHY6JIS8LksdNI7txDABmKtFHAZisSMQ/fW+ToqJoc0cwRAIgR6yOh4NS0+u94clM46ENBXwkF1dHEW+CiOXXlNEtSC8CICF/NqSFyukDxxMzHYd8H2RnfjYirUAQcmhwVAZW/p3LAQAAAA==") else { return 1; };
+        let Some(expected) = decode_base64(b"AQAAAAABAdtrGyCqD9eyOIC+LsvUqYEwl0z0dI+2YJKsTTzrGlR3AQAAABcWABR5CRlyGGxEnrHe0it45A0Am98Aif7///8CuLTrCwAAAAAZdqkUpFe2hNfw1TmkakW7wEPzW1nQ2WOIrAAIry8AAAAAGXapFP0nCx7mq8rql/6nrQQC6L2K1td8iKwCRzBEAiBHrI6Hg1LT673hyUzjoQ0FfCQXV0cRb4KI5deU0S1ILwIgIX82pIXK6QPHEzMdh3wfZGd+NiKtQBByaHBUBlb+ncsBIQOtHY6JIS8LksdNI7txDABmKtFHAZisSMQ/fW+ToqJoc5IEAAA=") else { return 2; };
+        let Some(psbt) = Psbt::decode(raw.as_slice()) else { return 3; };
+        let Some(mut complete) = psbt.finalize() else { return 4; };
+        let Some(tx) = complete.extract() else { return 5; };
+        if tx.encode(true) != Some(expected) { return 6; }
+        let Some(input) = complete.inputs.as_mut_slice().get_mut(0) else { return 7; };
+        for pair in input.pairs.as_mut_slice() {
+            if pair.key.as_slice() == &[1] {
+                let Some(byte) = pair.value.as_mut_slice().get_mut(0) else { return 8; };
+                *byte = 1;
+            }
+        }
+        if complete.extract().is_some() || complete.finalize().is_some() { return 9; }
+        0
+    }
+}

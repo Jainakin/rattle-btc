@@ -1,0 +1,120 @@
+//! Verify BIP341 key spends and BIP342 leaves of the form <x-only key> CHECKSIG.
+
+use crate::{Map, Psbt, Scripts};
+use crate::signer::all_spent;
+use crate::wire::same_wire;
+use rattle_bitcoin::{
+    Transaction, TxOut, tapleaf_hash, taproot_sighash, verify_control_block, verify_schnorr,
+};
+
+
+fn signature(
+    tx: &Transaction, index: usize, spent: &[TxOut], input: &Map, key: [u8; 32],
+    raw: &[u8], leaf: Option<[u8; 32]>,
+) -> bool
+    ensures size { result ≡ true → (length raw.now ≡ 64) ⊎ (length raw.now ≡ 65) }
+    ensures input_index { result ≡ true → index < length tx.now.inputs }
+{
+    let Some((sig, tail)) = raw.split_first_chunk::<64>() else { return false; };
+    let flag = if tail.is_empty() {
+        0
+    } else {
+        if tail.len() != 1 || tail[0] == 0 { return false; }
+        tail[0]
+    };
+    if let Some(declared) = input.get(&[3]) {
+        if !same_wire(declared, &(flag as u32).to_le_bytes()) { return false; }
+    }
+    // No annex or OP_CODESEPARATOR in either supported template.
+    let path = match leaf {
+        Some(hash) => Some((hash, u32::MAX)),
+        None => None,
+    };
+    let Some(digest) = taproot_sighash(tx, index, spent, flag, None, path) else { return false; };
+    verify_schnorr(key, &digest, *sig)
+}
+
+fn key_spend(
+    tx: &Transaction, index: usize, spent: &[TxOut], input: &Map, output: [u8; 32], raw: &[u8],
+) -> Option<Scripts> {
+    if !signature(tx, index, spent, input, output, raw, None) { return None; }
+    Some(Scripts { script_sig: Vec::new(), witness: Vec::from([raw.to_vec()]) })
+}
+
+fn script_spend(
+    tx: &Transaction, index: usize, spent: &[TxOut], input: &Map, output: [u8; 32],
+    script: &[u8], control: &[u8], supplied: Option<&[u8]>,
+) -> Option<Scripts>
+    ensures template {
+        elim result [
+          | Some s ↦ (length script.now ≡ 34) × (33 ≤ length control.now)
+              × (length control.now ≤ 4129) × (length s.witness ≡ 3)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if script.len() != 34 || script[0] != 32 || script[33] != 0xac {
+        return None;
+    }
+    if *control.first()? & 0xfe != 0xc0 || !verify_control_block(output, script, control) {
+        return None;
+    }
+    let (_, rest) = script.split_first()?;
+    let key = *rest.split_first_chunk::<32>()?.0;
+    let hash = tapleaf_hash(0xc0, script)?;
+    let raw = if let Some(bytes) = supplied {
+        bytes
+    } else {
+        let mut id = Vec::from([0x14]);
+        id.extend_from_bytes(&key);
+        id.extend_from_bytes(&hash);
+        input.get(id.as_slice())?
+    };
+    if !signature(tx, index, spent, input, key, raw, Some(hash)) { return None; }
+    Some(Scripts {
+        script_sig: Vec::new(),
+        witness: Vec::from([raw.to_vec(), script.to_vec(), control.to_vec()]),
+    })
+}
+
+pub(crate) fn satisfy(
+    psbt: &Psbt, tx: &Transaction, index: usize, input: &Map, output: &TxOut, existing: Option<&Scripts>,
+) -> Option<Scripts> {
+    let (_, program) = output.script_pubkey.as_slice().split_at_checked(2)?;
+    let key = *program.as_array::<32>()?;
+    let prevouts = all_spent(psbt.inputs.as_slice(), tx.inputs.as_slice())?;
+    let spent = prevouts.as_slice();
+    if let Some(scripts) = existing {
+        let (sig, tail) = scripts.witness.as_slice().split_first()?;
+        if tail.is_empty() {
+            return key_spend(tx, index, spent, input, key, sig.as_slice());
+        }
+        let [script, control] = tail.as_array::<2>()?;
+        return script_spend(tx, index, spent, input, key, script.as_slice(),
+            control.as_slice(), Some(sig.as_slice()));
+    }
+    if let Some(raw) = input.get(&[0x13]) {
+        return key_spend(tx, index, spent, input, key, raw);
+    }
+
+    // For equally sized scripts prefer the shortest valid control path.
+    let mut best = None;
+    let mut size = usize::MAX;
+    for pair in input.pairs.as_slice() {
+        let (tag, control) = pair.key.as_slice().split_first()?;
+        if *tag == 0x15 {
+            let (version, script) = pair.value.as_slice().split_last()?;
+            if *version == 0xc0 {
+                if let Some(candidate) = script_spend(tx, index, spent, input, key, script, control, None) {
+                    let sig = candidate.witness.as_slice().first()?;
+                    let bytes = sig.len().checked_add(control.len())?;
+                    if bytes < size {
+                        size = bytes;
+                        best = Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    best
+}

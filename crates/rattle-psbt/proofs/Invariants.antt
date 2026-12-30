@@ -8,6 +8,8 @@ pub mod Tap
 pub mod Unsigned
 pub mod Signer
 pub mod Combine
+pub mod Extract
+pub mod Finalize
 pub mod Wire
 
 pub from Base64 use *
@@ -20,4 +22,6 @@ pub from Tap use *
 pub from Unsigned use *
 pub from Signer use *
 pub from Combine use *
+pub from Extract use *
+pub from Finalize use *
 pub from Wire use *
