@@ -1,0 +1,63 @@
+//! BIP 379 witness alternatives in bottom-to-top stack order.
+use crate::Path;
+use std::clone::ExactClone;
+
+ghost { use Rattle.rattle_miniscript.specs.Witness as w };
+
+fn copy_value<T: Clone + ExactClone>(item: &T) -> T
+    ensures { result ≡ item.now }
+{
+    item.clone()
+}
+
+pub(crate) fn missing() -> Path
+    ensures { result ≡ w.absent }
+{
+    Path { possible: false, usable: false, signed: false, items: Vec::new() }
+}
+
+pub(crate) fn unsafe_path(signed: bool) -> Path
+    ensures { result ≡ w.unsafe_path signed }
+{
+    Path { possible: true, usable: false, signed, items: Vec::new() }
+}
+
+pub(crate) fn ready(signed: bool, items: Vec<Vec<u8>>) -> Path
+    ensures { result ≡ w.ready signed items }
+{
+    Path { possible: true, usable: true, signed, items }
+}
+
+fn add_size(n: usize, item: &[u8]) -> usize
+    ensures { result ≡ w.add_size n item.now }
+{
+    if n > 4_000_000 || item.len() > 73 { return 4_000_001; }
+    n + 1 + item.len()
+}
+
+fn size(items: &[Vec<u8>]) -> usize
+    ensures { result ≡ w.size items.now }
+{
+    let mut n = 0;
+    for item in items {
+        n = add_size(n, item.as_slice());
+    }
+    n
+}
+
+pub(crate) fn choose(strict: bool, a: &Path, b: &Path) -> Path
+    ensures selection { result ≡ w.choose strict a.now b.now }
+    ensures unambiguous {
+        strict ≡ true → a.now.possible ≡ true → b.now.possible ≡ true
+        → a.now.signed ≡ false → b.now.signed ≡ false → result.usable ≡ false
+    }
+{
+    if !a.possible { return copy_value(b); }
+    if !b.possible { return copy_value(a); }
+    if strict && !a.signed && !b.signed { return copy_value(a); }
+    if strict && !a.signed { return copy_value(a); }
+    if strict && !b.signed { return copy_value(b); }
+    if !a.usable { return copy_value(b); }
+    if !b.usable { return copy_value(a); }
+    if size(a.items.as_slice()) <= size(b.items.as_slice()) { copy_value(a) } else { copy_value(b) }
+}

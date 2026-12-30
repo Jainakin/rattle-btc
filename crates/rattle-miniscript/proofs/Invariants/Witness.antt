@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Witness {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_miniscript.crate.given {𝓁} as given
+use Rattle.rattle_miniscript.specs.Witness as w
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub witness-size : given.witness-size-given
+witness-size = record {
+    loop-item = λ now. foldl w.add_size now.n now.item-iterator ≡ w.size now.items.now;
+}

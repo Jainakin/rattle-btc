@@ -3,3 +3,5 @@ pub mod Program
 pub from Program use *
 pub mod Assembly
 pub from Assembly use *
+pub mod Witness
+pub from Witness use *

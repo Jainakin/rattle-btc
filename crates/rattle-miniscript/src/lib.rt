@@ -209,3 +209,29 @@ impl Compilation {
         self.script_size
     }
 }
+
+mod witness;
+
+/// Caller-computed message for this input, its script and its sighash flag.
+#[derive(Clone, Copy)]
+pub struct Spend {
+    pub version: u32,
+    pub lock_time: u32,
+    pub sequence: u32,
+    pub sighash: u8,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Drop)]
+struct Path {
+    possible: bool,
+    usable: bool,
+    signed: bool,
+    items: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Drop)]
+struct Solutions {
+    sat: Path,
+    dsat: Path,
+}

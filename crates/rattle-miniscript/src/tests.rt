@@ -49,3 +49,16 @@ fn signed_policy_paths() -> u8 {
     if crate::Policy::parse(Context::Tap, b"or(0@older(1),older(2))").is_some() { return 6; }
     0
 }
+
+#[test]
+fn unsigned_competitors() -> u8 {
+    use crate::witness::{choose, missing, ready, unsafe_path};
+    let open = ready(false, Vec::new());
+    let signed = ready(true, Vec::new());
+    if !choose(true, &open, &missing()).usable { return 1; }
+    if choose(true, &open, &open).usable { return 2; }
+    if choose(true, &open, &unsafe_path(false)).usable { return 3; }
+    if choose(true, &signed, &open).signed { return 4; }
+    if !choose(true, &unsafe_path(true), &signed).usable { return 5; }
+    0
+}

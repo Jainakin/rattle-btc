@@ -1,0 +1,40 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.rattle_miniscript.types use Path, Solutions, Unary, Binary, Op, Token, Leaf
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Stack : Type 0
+Stack = List (List ℕ)
+
+abbrev pub absent : Path
+absent = record { possible = false; usable = false; signed = false; items = [] }
+
+abbrev pub unsafe_path : Bool → Path
+unsafe_path sig = record { possible = true; usable = false; signed = sig; items = [] }
+
+abbrev pub ready : Bool → Stack → Path
+ready sig xs = record { possible = true; usable = true; signed = sig; items = xs }
+
+-- The length prefix of each argument through 73 bytes costs one byte.
+abbrev pub add_size : ℕ → List ℕ → ℕ
+add_size n item = cond (ltb 4000000 n || ltb 73 (length item)) 4000001 (n + 1 + length item)
+
+abbrev pub size : Stack → ℕ
+size xs = foldl add_size 0 xs
+
+-- A DONTUSE path still competes with a usable path. Two possible
+-- alternatives without signatures prevent a unique spending witness.
+abbrev pub choose : Bool → Path → Path → Path
+choose strict a b =
+    cond (not a.possible) b
+    (cond (not b.possible) a
+    (cond (strict && not a.signed && not b.signed) (unsafe_path false)
+    (cond (strict && not a.signed) a
+    (cond (strict && not b.signed) b
+    (cond (not a.usable) b
+    (cond (not b.usable) a
+    (cond (leb (size a.items) (size b.items)) a b)))))))
