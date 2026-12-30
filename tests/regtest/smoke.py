@@ -55,11 +55,11 @@ def check_scripts(rpc):
     check_script_execution(rpc)
 
 
-def run_node(port, check):
+def run_node(port, check, *, wallet=False):
     with tempfile.TemporaryDirectory() as datadir:
         common = ["-chain=regtest", "-noconf", f"-datadir={datadir}", f"-rpcport={port}"]
         server = [
-            "bitcoind", *common, "-disablewallet", "-networkactive=0", "-listen=0",
+            "bitcoind", *common, f"-disablewallet={int(not wallet)}", "-networkactive=0", "-listen=0",
             "-dnsseed=0", "-fixedseeds=0", "-rpcbind=127.0.0.1", "-rpcallowip=127.0.0.1",
             "-printtoconsole=0", "-startupnotify=printf 1",
         ]
@@ -112,13 +112,13 @@ def run_node(port, check):
                         node.wait(timeout=10)
 
 
-def main(check=check_scripts):
+def main(check=check_scripts, *, wallet=False):
     for _ in range(3):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
 
-        tip = run_node(port, check)
+        tip = run_node(port, check, wallet=wallet)
         if tip is not None:
             print(f"Bitcoin Core 32.2 regtest verified block 2 at {tip} and stopped cleanly")
             return

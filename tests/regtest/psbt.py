@@ -7,6 +7,7 @@ import subprocess
 import sys
 
 import smoke
+import spends
 
 
 CORE_LIMIT = 0x02000000
@@ -168,13 +169,90 @@ def check_funding(rpc, binary):
         print(f"PSBTv{version} matched Core creation, UTXO lookup and both outpoint rejections")
 
 
+def sign_and_combine(rpc, binary):
+    """Fund from a watch-only wallet, sign in Rattle and let Core verify."""
+    def call(*args):
+        return json.loads(rpc(*args), parse_float=Decimal)
+
+    call("createwallet", "psbt-watch", "true", "true")
+    if call("getwalletinfo")["private_keys_enabled"]:
+        raise RuntimeError("PSBT watch wallet must not contain private keys")
+    descriptors = [
+        call("getdescriptorinfo", desc)["descriptor"] for _, desc, _ in spends.CASES
+    ]
+    entries = [{"desc": desc, "timestamp": "now"} for desc in descriptors]
+    imported = call("importdescriptors", json.dumps(entries))
+    if len(imported) != len(entries) or not all(item["success"] for item in imported):
+        raise RuntimeError("watch descriptor import failed")
+
+    coins = []
+    for desc in descriptors:
+        block, = call("generatetodescriptor", "1", desc)
+        coinbase = call("getblock", block, "2")["tx"][0]
+        coins.append((coinbase["txid"], coinbase["vout"][0]["scriptPubKey"]["address"]))
+    call("generatetodescriptor", "100", "raw(51)")
+
+    for (case, _, kind), (txid, address) in zip(spends.CASES, coins, strict=True):
+        ins = json.dumps([{"txid": txid, "vout": 0}])
+        # Return the subsidy to the same public descriptor, less 1000 sats.
+        outs = json.dumps([{address: "49.99999000"}])
+        for version in (0, 2):
+            base = rpc("createpsbt", ins, outs, "0", "false", "2", str(version)).strip()
+            wallet = call("walletprocesspsbt", base, "false", "DEFAULT", "true", "false")
+            if wallet["complete"]:
+                raise RuntimeError("watch-only wallet supplied a complete transaction")
+            raw = b64decode(wallet["psbt"], validate=True)
+            mode, flag = (1, 0) if case == b"t" else (0, 1)
+            # Public scalar 1 corresponds to the generator in spends.CASES.
+            signed = run(binary, b"S", bytes(4) + bytes([mode, flag]) + (1).to_bytes(32, "big") + raw)
+
+            # A second participant adds an unknown global field.
+            other = raw[:5] + bytes.fromhex("02f04101ab") + raw[5:]
+            def combine(a, b):
+                if len(a) > 0xffff:
+                    raise ValueError("regtest PSBT exceeds fixture framing")
+                size = bytes([len(a)]) if len(a) < 253 else b"\xfd" + len(a).to_bytes(2, "little")
+                return run(binary, b"M", size + a + b)
+
+            merged = combine(signed, other)
+            if merged != combine(other, signed) or merged != combine(merged, merged):
+                raise RuntimeError("Combiner changed the bytes across orders or self-merge")
+            text = round_trip(binary, merged)
+            core = rpc("combinepsbt", json.dumps([b64encode(x).decode() for x in (signed, other)]))
+            decoded = call("decodepsbt", text)
+            if (decoded["psbt_version"] != version or decoded["unknown"]["f041"] != "ab"
+                    or decoded != call("decodepsbt", core.strip())):
+                raise RuntimeError(f"Core and Rattle disagree on PSBTv{version} {kind} combination")
+            analysis = call("analyzepsbt", text)
+            if analysis["fee"] * spends.COIN != spends.FEE or not analysis["inputs"][0]["has_utxo"]:
+                raise RuntimeError("Core did not find the expected prevout and fee")
+            final = call("finalizepsbt", text)
+            if not final["complete"]:
+                raise RuntimeError(f"Core could not finalize PSBTv{version} {kind}")
+            tx = call("decoderawtransaction", final["hex"])
+            txin, = tx["vin"]
+            if txin["txid"] != txid or txin["vout"] != 0:
+                raise RuntimeError("unexpected finalized outpoint")
+            valid, = call("testmempoolaccept", json.dumps([final["hex"]]))
+            if valid["allowed"] is not True or valid["fees"]["base"] * spends.COIN != spends.FEE:
+                raise RuntimeError(f"Core rejected PSBTv{version} {kind}")
+            altered = spends.corrupt_signature(bytes.fromhex(final["hex"]), txin, case)
+            invalid, = call("testmempoolaccept", json.dumps([altered.hex()]))
+            if invalid["allowed"] is not False or "script" not in invalid["reject-reason"].lower():
+                raise RuntimeError("Core did not reject the mutated signature")
+            print(f"Core verified PSBTv{version} {kind} combination and rejected its mutated signature")
+    if call("getrawmempool"):
+        raise RuntimeError("regtest mempool must remain empty")
+
+
 def check(rpc, binary):
     for version in (0, 2):
         shared_range(rpc, binary, version)
     for version in (0, 2):
         above_core_limit(rpc, binary, version)
     check_funding(rpc, binary)
+    sign_and_combine(rpc, binary)
 
 
 if __name__ == "__main__":
-    smoke.main(lambda rpc: check(rpc, sys.argv[1]))
+    smoke.main(lambda rpc: check(rpc, sys.argv[1]), wallet=True)

@@ -706,3 +706,24 @@ BIP371 line 216. They check exact path bytes and leaf hash order.
 
 [psbt371]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0371.mediawiki#L163-L236
 [psbt-sha256d]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/hashes/src/sha256d/mod.rs
+
+## PSBT signatures and combination
+
+[The signing tests](../differential/tests/psbt_sign.rs) use the existing
+[BIP174 examples][psbt174]. The four public test scalars are the
+Base58Check payloads on lines 806, 807, 814 and 815 after removing the
+testnet prefix and compressed-key suffix. Python verified both markers
+and the double SHA-256 checksums. The tests compare each signer's
+signatures and all map entries against lines 811 and 819 in both layouts.
+Lines 824, 845 and 858 give three combined results. Compare each map by
+full key, then require both argument orders to produce identical bytes.
+[BIP370][psbt370] lines 466 through 507 supply all ten lock time cases.
+
+[bip341.csv](psbt/bip341.csv) takes the input index, hash type, public
+test scalar, internal key, optional root and complete expected key-path
+signature from all seven [BIP341 wallet spends][psbt341]. The transaction
+and previous outputs come from [the matching digest rows](sighash/bip341.csv).
+Both versions use zero auxiliary bytes. The expected signatures include
+the sighash byte except for DEFAULT. [BIP341 uses BSD-3-Clause](BIP-NOTICES).
+
+[psbt341]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json#L224

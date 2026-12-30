@@ -1,3 +1,4 @@
+pub mod Combine
 pub mod Unique
 pub mod Wire
 

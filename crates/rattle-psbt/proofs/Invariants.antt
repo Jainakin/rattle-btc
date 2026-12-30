@@ -5,6 +5,9 @@ pub mod Update
 pub mod Creator
 pub mod Funding
 pub mod Tap
+pub mod Unsigned
+pub mod Signer
+pub mod Combine
 pub mod Wire
 
 pub from Base64 use *
@@ -14,4 +17,7 @@ pub from Update use *
 pub from Creator use *
 pub from Funding use *
 pub from Tap use *
+pub from Unsigned use *
+pub from Signer use *
+pub from Combine use *
 pub from Wire use *

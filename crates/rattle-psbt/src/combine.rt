@@ -1,0 +1,140 @@
+//! BIP174 Combiner. A full-key conflict fails the entire operation.
+
+use crate::unsigned::same_transaction;
+use crate::{Map, Psbt};
+use std::clone::ExactClone;
+use std::cmp::Ordering;
+
+ghost { use Rattle.rattle_psbt.specs.Combine as comb };
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+
+pub(crate) fn duplicate<T: Clone + ExactClone>(item: &T) -> T
+    ensures { result ≡ item.now }
+{
+    item.clone()
+}
+
+fn merge_map(left: &Map, right: &Map) -> Option<Map>
+    ensures fields { result ≡ comb.entries left.now.pairs right.now.pairs }
+{
+    let mut out = duplicate(left);
+    for pair in right.pairs.as_slice() {
+        if let Some(value) = out.get(pair.key.as_slice()) {
+            if value != pair.value.as_slice() {
+                return None;
+            }
+        } else {
+            out.pairs.push(duplicate(pair));
+        }
+    }
+    Some(out)
+}
+
+fn merge_maps(left: &[Map], right: &[Map]) -> Option<Vec<Map>>
+    ensures fields { result ≡ comb.scopes left.now right.now [] }
+{
+    let mut out = Vec::new();
+    let mut rest = right;
+    for map in left {
+        let (other, tail) = rest.split_first()?;
+        out.push(merge_map(map, other)?);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(out)
+}
+
+fn ordered(left: &Psbt, right: &Psbt) -> Option<Psbt>
+    ensures fields { result ≡ comb.ordered left.now right.now }
+{
+    let global = merge_map(&left.global, &right.global)?;
+    let inputs = merge_maps(left.inputs.as_slice(), right.inputs.as_slice())?;
+    let outputs = merge_maps(left.outputs.as_slice(), right.outputs.as_slice())?;
+    Some(Psbt { global, inputs, outputs })
+}
+
+// Compare the already validated encodings once. The smaller packet supplies
+// the initial pair order in every scope. Equal packets keep their wire order.
+fn merge(left: &Psbt, right: &Psbt, a: &[u8], b: &[u8]) -> Option<Psbt>
+    requires { (a.now ≡ wire.serialize left.now) × (b.now ≡ wire.serialize right.now) }
+    ensures exact { result ≡ comb.merge left.now right.now }
+{
+    match a.cmp(&b) {
+        Ordering::Less => ordered(left, right),
+        Ordering::Equal => Some(duplicate(left)),
+        Ordering::Greater => ordered(right, left),
+    }
+}
+
+impl Psbt {
+    /// Combine compatible PSBTs, preserving unknown and proprietary pairs.
+    /// Both argument orders produce the same bytes. Neither input changes.
+    pub fn combine(&self, other: &Psbt) -> Option<Self>
+        ensures accepted {
+            elim result [
+              | Some p ↦ (comb.merge self.now other.now ≡ Some p) × (wire.distinct p ≡ true)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let a = self.encode()?;
+        let b = other.encode()?;
+        if !same_transaction(self, other) {
+            return None;
+        }
+        let combined = merge(self, other, a.as_slice(), b.as_slice())?;
+        let _ = combined.encode()?;
+        if !same_transaction(self, &combined) || !same_transaction(other, &combined) {
+            return None;
+        }
+        Some(combined)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Pair, Psbt};
+
+    fn packet(tag: u8, value: u8) -> Option<Psbt> {
+        let mut psbt = Psbt::decode(&[
+            0x70, 0x73, 0x62, 0x74, 0xff,
+            3, 0xfc, 0, 7, 2, 3, 4,
+            1, 0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0,
+        ])?;
+        psbt.global.pairs.push(Pair {
+            key: Vec::from([0x70, tag]), value: Vec::from([value]),
+        });
+        Some(psbt)
+    }
+
+    #[test]
+    fn preserves_order_and_rejects_conflicts() -> u8 {
+        let Some(left) = packet(1, 5) else { return 1; };
+        let Some(right) = packet(2, 6) else { return 2; };
+        let Some(conflict) = packet(1, 6) else { return 3; };
+        let Some(same) = left.combine(&left) else { return 4; };
+        if same.encode() != left.encode() {
+            return 5;
+        }
+        let Some(first) = left.combine(&right) else { return 6; };
+        let Some(second) = right.combine(&left) else { return 7; };
+        let Some(bytes) = first.encode() else { return 8; };
+        if bytes.as_slice() != &[
+            0x70, 0x73, 0x62, 0x74, 0xff,
+            3, 0xfc, 0, 7, 2, 3, 4,
+            1, 0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            2, 0x70, 1, 1, 5,
+            2, 0x70, 2, 1, 6,
+            0,
+        ] || second.encode() != Some(bytes) {
+            return 9;
+        }
+        if left.combine(&conflict).is_some() || conflict.combine(&left).is_some() {
+            return 10;
+        }
+        0
+    }
+}

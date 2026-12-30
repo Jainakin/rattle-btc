@@ -1,0 +1,169 @@
+//! Recover the transaction committed to by a signature. The v2 identifier
+//! ignores sequences, but a signing digest must use their actual values.
+
+use crate::{Map, Psbt};
+use crate::update::signed;
+use rattle_bitcoin::{
+    AbsoluteLockTime, Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid,
+    Version, decode_u32, read_var_bytes,
+};
+
+ghost { use Rattle.rattle_psbt.specs.Unsigned as signing };
+ghost { use Rattle.rattle_bitcoin.specs.Transaction as tx };
+
+fn choose(
+    height: u32, time: u32, can_height: bool, can_time: bool, fallback: u32,
+) -> Option<u32>
+    ensures { result ≡ signing.choose height time can_height can_time fallback }
+{
+    if height == 0 && time == 0 { return Some(fallback); }
+    if can_height { return Some(height); }
+    if can_time { return Some(time); }
+    None
+}
+
+// Each constrained input must allow the chosen unit. BIP370 breaks ties
+// in favor of height. The codec already rejects zero and out-of-range lock fields.
+fn lock_time(psbt: &Psbt) -> Option<AbsoluteLockTime> {
+    let fallback = match psbt.global.get(&[3]) {
+        Some(raw) => decode_u32(raw)?,
+        None => 0,
+    };
+    let mut height = 0;
+    let mut time = 0;
+    let mut can_height = true;
+    let mut can_time = true;
+    for input in psbt.inputs.as_slice() {
+        let h = input.get(&[0x12]);
+        let t = input.get(&[0x11]);
+        if let Some(raw) = h {
+            let n = decode_u32(raw)?;
+            if n > height { height = n; }
+            if t.is_none() { can_time = false; }
+        }
+        if let Some(raw) = t {
+            let n = decode_u32(raw)?;
+            if n > time { time = n; }
+            if h.is_none() { can_height = false; }
+        }
+    }
+    Some(AbsoluteLockTime::from_consensus(choose(height, time, can_height, can_time, fallback)?))
+}
+
+fn input(map: &Map) -> Option<TxIn>
+    ensures { elim result [ Some x ↦ signing.Input map.now x | None ↦ ⊤ ] }
+{
+    let id = *map.get(&[0x0e])?.as_array::<32>()?;
+    let index = decode_u32(map.get(&[0x0f])?)?;
+    let sequence = match map.get(&[0x10]) {
+        Some(bytes) => Sequence::decode(bytes)?,
+        None => Sequence::from_consensus(u32::MAX),
+    };
+    Some(TxIn {
+        previous_output: OutPoint::new(Txid::from_internal(id), index),
+        script_sig: Vec::new(), sequence, witness: Vec::new(),
+    })
+}
+
+fn output(map: &Map) -> Option<TxOut>
+    ensures { elim result [ Some x ↦ signing.Output map.now x | None ↦ ⊤ ] }
+{
+    Some(TxOut {
+        value: Amount::decode(map.get(&[3])?)?,
+        script_pubkey: map.get(&[4])?.to_vec(),
+    })
+}
+
+fn inputs(maps: &[Map]) -> Option<Vec<TxIn>>
+    ensures { elim result [ Some xs ↦ length xs ≡ length maps.now | None ↦ ⊤ ] }
+{
+    let mut out = Vec::with_capacity(maps.len());
+    for item in maps {
+        out.push(input(item)?);
+    }
+    Some(out)
+}
+
+fn outputs(maps: &[Map]) -> Option<Vec<TxOut>>
+    ensures { elim result [ Some xs ↦ length xs ≡ length maps.now | None ↦ ⊤ ] }
+{
+    let mut out = Vec::with_capacity(maps.len());
+    for item in maps {
+        out.push(output(item)?);
+    }
+    Some(out)
+}
+
+// Call after validating the complete maps with encode().
+pub(crate) fn transaction(psbt: &Psbt) -> Option<Transaction>
+    ensures bounded {
+        elim result [ Some x ↦ length (tx.serialize x false) ≤ 4000000 | None ↦ ⊤ ]
+    }
+{
+    if let Some(raw) = psbt.global.get(&[0]) {
+        return Transaction::decode_legacy(raw);
+    }
+    let tx = Transaction {
+        version: Version::decode(psbt.global.get(&[2])?)?,
+        inputs: inputs(psbt.inputs.as_slice())?,
+        outputs: outputs(psbt.outputs.as_slice())?,
+        lock_time: lock_time(psbt)?,
+    };
+    let _ = tx.encode(false)?;
+    Some(tx)
+}
+
+impl Psbt {
+    /// A validated unsigned transaction for signing. No final script or
+    /// witness is applied, even if the PSBT contains finalized inputs.
+    pub fn unsigned_transaction(&self) -> Option<Transaction>
+        ensures bounded {
+            elim result [ Some x ↦ length (tx.serialize x false) ≤ 4000000 | None ↦ ⊤ ]
+        }
+    {
+        let _ = self.encode()?;
+        transaction(self)
+    }
+}
+
+// funding::valid has already checked txid, vout and agreement of both forms.
+pub(crate) fn spent(input: &Map, point: OutPoint) -> Option<TxOut> {
+    if let Some(witness) = input.get(&[1]) {
+        let (amount, tail) = witness.split_at_checked(8)?;
+        let (script, rest) = read_var_bytes(tail)?;
+        if !rest.is_empty() { return None; }
+        return Some(TxOut { value: Amount::decode(amount)?, script_pubkey: script.to_vec() });
+    }
+    let prev = Transaction::decode(input.get(&[0])?)?;
+    let payment = prev.outputs.as_slice().get(point.vout() as usize)?;
+    Some(TxOut { value: payment.value, script_pubkey: payment.script_pubkey.as_slice().to_vec() })
+}
+
+fn identity(p: &Psbt, zero_sequences: bool) -> Option<Vec<u8>> {
+    let mut tx = transaction(p)?;
+    if zero_sequences {
+        for input in tx.inputs.as_mut_slice() {
+            input.sequence = Sequence::from_consensus(0);
+        }
+    }
+    tx.encode(false)
+}
+
+fn permissions(p: &Psbt) -> u8 {
+    let Some(bytes) = p.global.get(&[6]) else { return 0; };
+    let Some(flags) = bytes.first() else { return 0; };
+    *flags & 3
+}
+
+// Omitting the BIP370 field closes both permissions, even before signing.
+// Union must never grant an edit that either participant closed.
+pub(crate) fn same_transaction(a: &Psbt, b: &Psbt) -> bool {
+    let v2 = a.global.get(&[0]).is_none();
+    if v2 != b.global.get(&[0]).is_none() { return false; }
+    if v2 && permissions(a) != permissions(b) { return false; }
+    // Use the BIP370 identifier until a signature requires actual sequences.
+    let skip = v2 && !signed(a.inputs.as_slice()) && !signed(b.inputs.as_slice());
+    let Some(left) = identity(a, skip) else { return false; };
+    let Some(right) = identity(b, skip) else { return false; };
+    left == right
+}

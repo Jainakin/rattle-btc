@@ -25,7 +25,7 @@ impl Map {
         None
     }
 
-    fn attach(&mut self, key: &[u8], value: &[u8]) -> bool
+    pub(crate) fn attach(&mut self, key: &[u8], value: &[u8]) -> bool
         ensures preserved {
             (self.new.pairs ≡ self.old.pairs)
               ⊎ (self.new.pairs ≡ edit.pushed self.old.pairs key.now value.now)
@@ -54,7 +54,7 @@ pub(crate) fn origin(fingerprint: [u8; 4], path: &[u32]) -> Option<Vec<u8>>
     Some(out)
 }
 
-fn signed(inputs: &[Map]) -> bool {
+pub(crate) fn signed(inputs: &[Map]) -> bool {
     for input in inputs {
         for pair in input.pairs.as_slice() {
             let Some((tag, _)) = pair.key.as_slice().split_first() else { return true; };
