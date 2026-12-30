@@ -24,7 +24,7 @@ merkle-ascend-size nodes _ = length nodes.now
 
 abbrev pub merkle-ascend : (ghosts : _) → given.merkle-ascend-given ghosts
 merkle-ascend ghosts = record {
-    ascend-ghosts = record { levels = ghosts.levels - 1 };
+    ascend-ghosts = λ _. record { levels = ghosts.levels - 1 };
 }
 
 abbrev pub merkle-merkle_root-ascend-ghosts : given.merkle-merkle_root-ascend-ghosts-given

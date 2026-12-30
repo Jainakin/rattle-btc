@@ -1,4 +1,4 @@
-from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Prim.Native.Nat use zero, ℕ, ◌-◌, ◌≤◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.core.specs.Numbers.Bits use little_endian
 from native.List use drop, drop-replicate, replicate, take, take-replicate
@@ -12,10 +12,10 @@ pub low : (size width byte : ℕ) → size ≤ width
 low size width byte fits =
     take-replicate size width byte ∙ ap (λ k. replicate k byte) (min-eq_left fits)
 
-pub high : (size : ℕ) → drop 3 (drop size (replicate 37 0)) ≡ replicate (34 - size) 0
+pub high : (size : ℕ) → drop 3 (drop size (replicate 37 zero)) ≡ replicate (34 - size) zero
 high size =
-    ap (drop 3) (drop-replicate size 37 0) ∙ drop-replicate 3 (37 - size) 0
-        ∙ ap (λ k. replicate k 0) omega
+    ap (drop 3) (drop-replicate size 37 zero) ∙ drop-replicate 3 (37 - size) zero
+        ∙ ap (λ k. replicate k zero) omega
 
 pub coefficient : (word : ℕ) → take 3 (little_endian 4 word) ≡ little_endian 3 word
 coefficient word = refl

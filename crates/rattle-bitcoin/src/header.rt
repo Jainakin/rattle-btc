@@ -1,4 +1,4 @@
-use crate::{BlockHash, Network, Target, decode_u32, encode_u32, sha256};
+use crate::{BlockHash, Network, Target, decode_u32, encode_u32, sha256d};
 
 ghost { from Rattle.core.specs.Sequences.Slice use Gets };
 ghost { use Rattle.rattle_bitcoin.specs.Header as wire };
@@ -61,7 +61,7 @@ impl BlockHeader {
     pub fn block_hash(self) -> BlockHash
         ensures { result.bytes ≡ wire.hash self }
     {
-        BlockHash::from_internal(sha256(&self.encode()))
+        BlockHash::from_internal(sha256d(&self.encode()))
     }
 
     /// Check the claimed target against the network limit and header hash.

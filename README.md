@@ -178,6 +178,28 @@ An empty Script signature can pass the encoding check and still fail
 verification. This code is variable-time. Use only public test data.
 See [M1.T06](tasks/M1.T06.md) for the proof limits.
 
+## Blocks
+
+[`BlockHeader::decode`](crates/rattle-bitcoin/src/header.rt) takes exactly
+80 bytes. Both hashes use internal byte order. `check_pow(network)` checks
+the claimed [target](crates/rattle-bitcoin/src/pow.rt) against the network
+limit and compares the header hash to it. The caller must check the expected
+difficulty at this height.
+
+[`Block::decode`](crates/rattle-bitcoin/src/block.rt) reads one block of up
+to 4,000,000 bytes. It reuses the transaction parser and rejects trailing
+bytes. Use `encode(false)` for stripped bytes and `encode(true)` for the
+full block. Compare `weight()` separately with the 4,000,000 weight unit
+limit. A block can fit the byte limit and still be overweight.
+
+Pass the chain's SegWit activation state to
+[`check_commitments(segwit_active)`](crates/rattle-bitcoin/src/commitment.rt).
+It checks coinbase placement, the transaction Merkle root and witness
+commitment. It rejects equal siblings in the transaction tree before
+padding an odd row. The witness tree uses a zero coinbase leaf.
+Callers still need to validate the chain context, transactions and scripts.
+See [M1.T07](tasks/M1.T07.md) for the proof limits.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of
