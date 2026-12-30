@@ -2,6 +2,8 @@ pub mod Sighash
 pub mod Der
 pub mod Curve
 pub mod Transaction
+pub mod Block
+pub mod Commitment
 pub mod Bech32
 pub mod Sha512
 pub mod Classify
@@ -27,5 +29,7 @@ pub from Script use *
 pub from Sha use *
 pub from Curve use *
 pub from Transaction use *
+pub from Block use *
+pub from Commitment use *
 pub from Der use *
 pub from Sighash use *

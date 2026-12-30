@@ -3,7 +3,7 @@ from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
 from Rattle.rattle_bitcoin.specs.Hash use sha256d
 from native.Bool use eqb
 from native.List use length, replicate
-from std.Bool use cond
+from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 
@@ -11,23 +11,27 @@ abbrev pub Row : Type 0
 Row = List (List ℕ)
 
 -- Only two real siblings can invalidate a row. A lone last node pairs with itself.
-abbrev pub pairs : Row → Row → Option Row
-pairs [] done = some done
-pairs (left ∷ []) done = some (done ++ [ sha256d (left ++ left) ])
-pairs (left ∷ right ∷ rest) done =
-    cond (list_eq (λ x y. is_eq (nat_cmp x y)) left right) none
-      (pairs rest (done ++ [ sha256d (left ++ right) ]))
+abbrev pub pairs : Bool → Row → Row → Option Row
+pairs _ [] done = some done
+pairs _ (left ∷ []) done = some (done ++ [ sha256d (left ++ left) ])
+pairs reject_equal (left ∷ right ∷ rest) done =
+    cond (reject_equal && list_eq (λ x y. is_eq (nat_cmp x y)) left right) none
+      (pairs reject_equal rest (done ++ [ sha256d (left ++ right) ]))
 
 -- Each reduction of at least two nodes strictly shortens the row.
-abbrev pub within : ℕ → Row → Option (List ℕ)
-within zero _ = none
-within (suc _) [] = some (replicate 32 0)
-within (suc remaining) (first ∷ rest) =
+abbrev pub within : Bool → ℕ → Row → Option (List ℕ)
+within _ zero _ = none
+within _ (suc _) [] = some (replicate 32 0)
+within reject_equal (suc remaining) (first ∷ rest) =
     cond (eqb (length rest) 0) (some first)
-      (elim (pairs (first ∷ rest) []) [
+      (elim (pairs reject_equal (first ∷ rest) []) [
         | none ↦ none
-        | some parents ↦ within remaining parents
+        | some parents ↦ within reject_equal remaining parents
       ])
 
 abbrev pub root : Row → Option (List ℕ)
-root leaves = within (suc (length leaves)) leaves
+root leaves = within true (suc (length leaves)) leaves
+
+-- Core requests mutation detection only for the txid tree.
+abbrev pub witness : Row → Option (List ℕ)
+witness leaves = within false (suc (length leaves)) leaves

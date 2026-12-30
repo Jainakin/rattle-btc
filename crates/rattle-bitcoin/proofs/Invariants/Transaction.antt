@@ -63,3 +63,8 @@ transaction-read_stack = record {
         × (now._step-end ≡ now.args.count)
         × (1 * length now.stack + length now.rest.now ≤ length now.args.bytes.now);
 }
+
+abbrev pub transaction-parse_prefix : given.transaction-parse_prefix-given
+transaction-parse_prefix = record {
+    loop-item = λ now. length now.rest.now ≤ length now.rest-initial.now;
+}

@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Commitment {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Commitment use append_id, no_coinbase, no_witness, select
+from native.List use length
+from std.List use foldl
+from std.Option use none
+from std.Path use ◌≡◌
+
+abbrev pub commitment-append_ids : given.commitment-append_ids-given
+commitment-append_ids = record {
+    loop-tx = λ now.
+        (length now.leaves + length now.tx-iterator ≡ length now.args.leaves + length now.txs.now)
+        × (foldl (append_id now.witness) now.leaves now.tx-iterator
+            ≡ foldl (append_id now.witness) now.args.leaves now.txs.now);
+}
+
+abbrev pub commitment-no_coinbase : given.commitment-no_coinbase-given
+commitment-no_coinbase = record {
+    loop-tx = λ now. no_coinbase now.tx-iterator ≡ no_coinbase now.txs.now;
+}
+
+abbrev pub commitment-no_witness : given.commitment-no_witness-given
+commitment-no_witness = record {
+    loop-tx = λ now. no_witness now.tx-iterator ≡ no_witness now.txs.now;
+}
+
+abbrev pub commitment-last_commitment : given.commitment-last_commitment-given
+commitment-last_commitment = record {
+    loop-output = λ now. foldl select now.found now.output-iterator ≡ foldl select none now.outputs.now;
+}

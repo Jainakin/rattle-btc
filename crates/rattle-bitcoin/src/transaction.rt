@@ -10,7 +10,7 @@ ghost { use Rattle.rattle_bitcoin.specs.Transaction as wire };
 ghost { use Rattle.rattle_bitcoin.specs.Hash as digest };
 ghost { from std.List use foldl };
 
-const MAX_BYTES: usize = 4_000_000;
+pub(crate) const MAX_BYTES: usize = 4_000_000;
 
 #[derive(Drop)]
 pub struct TxIn {
@@ -34,7 +34,7 @@ pub struct Transaction {
     pub lock_time: AbsoluteLockTime,
 }
 
-fn has_witness(inputs: &[TxIn]) -> bool
+pub(crate) fn has_witness(inputs: &[TxIn]) -> bool
     ensures { result ≡ wire.has_witness inputs.now }
 {
     for item in inputs {
@@ -200,13 +200,19 @@ fn read_stack(bytes: &[u8], count: usize) -> Option<(Vec<Vec<u8>>, &[u8])>
     Some((stack, rest))
 }
 
-fn same_wire(actual: &[u8], expected: &[u8]) -> bool
+pub(crate) fn same_wire(actual: &[u8], expected: &[u8]) -> bool
     ensures { result ≡ true → actual.now ≡ expected.now }
 {
     actual == expected
 }
 
-fn parse(bytes: &[u8]) -> Option<Transaction> {
+// Shared with block decoding. Each outer decoder checks its entire
+// original byte string against the serialization contract exactly once.
+pub(crate) fn parse_prefix(bytes: &[u8]) -> Option<(Transaction, &[u8])>
+    ensures progress {
+        elim result [ Some pair ↦ 10 + length pair.1.now ≤ length bytes.now | None ↦ ⊤ ]
+    }
+{
     let (version, body) = bytes.split_first_chunk::<4>()?;
     let (prefix, tail) = body.split_first_chunk::<2>()?;
     let [marker, flag] = *prefix;
@@ -230,12 +236,13 @@ fn parse(bytes: &[u8]) -> Option<Transaction> {
             return None;
         }
     }
-    Some(Transaction {
+    let (lock, tail) = rest.split_first_chunk::<4>()?;
+    Some((Transaction {
         version: Version::decode(version)?,
         inputs,
         outputs,
-        lock_time: AbsoluteLockTime::decode(rest)?,
-    })
+        lock_time: AbsoluteLockTime::decode(lock)?,
+    }, tail))
 }
 
 impl Transaction {
@@ -250,7 +257,10 @@ impl Transaction {
         if bytes.len() > MAX_BYTES {
             return None;
         }
-        let tx = parse(bytes)?;
+        let (tx, tail) = parse_prefix(bytes)?;
+        if !tail.is_empty() {
+            return None;
+        }
         let encoded = tx.encode(true)?;
         if !same_wire(encoded.as_slice(), bytes) {
             return None;

@@ -16,6 +16,10 @@ pub mod Sha512
 pub mod Bip32
 pub mod Mnemonic
 pub mod Transaction
+pub mod Pow
+pub mod Header
+pub mod Commitment
+pub mod Block
 pub mod Sighash
 pub mod Taproot
 pub mod Der

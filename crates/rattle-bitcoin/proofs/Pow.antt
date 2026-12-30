@@ -1,0 +1,23 @@
+from Prim.Native.Nat use ℕ, ◌-◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.List use drop, drop-replicate, replicate, take, take-replicate
+from native.Nat use min-eq_left
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- After writing the three coefficient bytes, the two untouched slices
+-- are exactly the low and high zero digits in the base-256 expansion.
+pub low : (size width byte : ℕ) → size ≤ width
+    → take size (replicate width byte) ≡ replicate size byte
+low size width byte fits =
+    take-replicate size width byte ∙ ap (λ k. replicate k byte) (min-eq_left fits)
+
+pub high : (size : ℕ) → drop 3 (drop size (replicate 37 0)) ≡ replicate (34 - size) 0
+high size =
+    ap (drop 3) (drop-replicate size 37 0) ∙ drop-replicate 3 (37 - size) 0
+        ∙ ap (λ k. replicate k 0) omega
+
+pub coefficient : (word : ℕ) → take 3 (little_endian 4 word) ≡ little_endian 3 word
+coefficient word = refl
+
+pub ruleset pow-default_tactic = (auto, low, high, coefficient)

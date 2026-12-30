@@ -1,0 +1,189 @@
+//! Bounded block serialization. The caller selects when to check commitments.
+
+use crate::transaction::{MAX_BYTES, parse_prefix, same_wire};
+use crate::{BlockHeader, Transaction, encode_compact_size, read_count, weight_and_vsize};
+
+ghost { use Rattle.rattle_bitcoin.specs.Block as wire };
+ghost { use Rattle.rattle_bitcoin.specs.Commitment as commitment };
+ghost { from std.List use foldl };
+
+#[derive(Drop)]
+pub struct Block {
+    pub header: BlockHeader,
+    pub transactions: Vec<Transaction>,
+}
+
+fn read_transactions(bytes: &[u8], count: usize) -> Option<Vec<Transaction>>
+    ensures count_bound {
+        elim result [
+          | Some txs ↦ (length txs ≡ count) × (10 * count ≤ length bytes.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    // A wire record needs a version, two counts and a lock time even if
+    // both lists are empty. Never reserve memory from the count alone.
+    if count > bytes.len() / 10 {
+        return None;
+    }
+    let mut txs = Vec::new();
+    let mut rest = bytes;
+    for _step in 0..count {
+        let (tx, tail) = parse_prefix(rest)?;
+        txs.push(tx);
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(txs)
+}
+
+fn put_transactions(mut out: Vec<u8>, txs: &[Transaction], witness: bool) -> Option<Vec<u8>>
+    ensures contents {
+        elim result [ Some b ↦ b ≡ foldl (wire.append_tx witness) out txs.now | None ↦ ⊤ ]
+    }
+    ensures bounded { elim result [ Some b ↦ length b ≤ 4000000 | None ↦ ⊤ ] }
+{
+    if out.len() > MAX_BYTES {
+        return None;
+    }
+    for tx in txs {
+        let bytes = tx.encode(witness)?;
+        if bytes.len() > MAX_BYTES - out.len() {
+            return None;
+        }
+        out.extend_from_bytes(bytes.as_slice());
+    }
+    Some(out)
+}
+
+impl Block {
+    /// Read exactly one block. Structural decoding does not imply validity.
+    pub fn decode(bytes: &[u8]) -> Option<Self>
+        ensures bounded {
+            elim result [
+              | Some block ↦ (81 + 10 * length block.transactions ≤ length bytes.now)
+                  × (length bytes.now ≤ 4000000)
+              | None ↦ ⊤
+            ]
+        }
+        ensures round_trip {
+            elim result [
+              | Some block ↦ wire.serialize block.header block.transactions true ≡ bytes.now
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        let (head, body) = bytes.split_first_chunk::<80>()?;
+        let header = BlockHeader::decode(head)?;
+        let (count, stream) = read_count(body)?;
+        let transactions = read_transactions(stream, count)?;
+        let block = Self { header, transactions };
+        if !same_wire(block.encode(true)?.as_slice(), bytes) {
+            return None;
+        }
+        Some(block)
+    }
+
+    /// Pass false for the stripped size used by BIP141.
+    pub fn encode(&self, with_witness: bool) -> Option<Vec<u8>>
+        ensures exact {
+            elim result [
+              | Some bytes ↦ bytes ≡ wire.serialize self.now.header self.now.transactions with_witness
+              | None ↦ ⊤
+            ]
+        }
+        ensures bounded { elim result [ Some bytes ↦ length bytes ≤ 4000000 | None ↦ ⊤ ] }
+    {
+        let mut out = self.header.encode().to_vec();
+        let count = self.transactions.len();
+        out.extend_from_bytes(encode_compact_size(count as u64).as_slice());
+        put_transactions(out, self.transactions.as_slice(), with_witness)
+    }
+
+    /// Weight includes the header and transaction count. Report overweight
+    /// blocks as measured so callers can distinguish them from parse errors.
+    pub fn weight(&self) -> Option<usize>
+        ensures bip141 {
+            elim result [
+              | Some units ↦ units ≡ 3 * length (wire.serialize self.now.header self.now.transactions false)
+                    + length (wire.serialize self.now.header self.now.transactions true)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let stripped = self.encode(false)?.len();
+        let total = self.encode(true)?.len();
+        Some(weight_and_vsize(stripped, total)?.0)
+    }
+
+    /// Check the coinbase placement and roots. Activation comes from chain context.
+    pub fn check_commitments(&self, segwit_active: bool) -> bool
+        ensures {
+            result ≡ true → commitment.valid self.now.header.merkle_root self.now.transactions segwit_active ≡ true
+        }
+    {
+        crate::commitment::check_commitments(self.header, self.transactions.as_slice(), segwit_active)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Block;
+    use crate::Transaction;
+
+    #[test]
+    fn exact_block_framing() -> u8 {
+        // Zeroed 80-byte header, two minimal transaction records. This
+        // exercises wire decoding independently of coinbase validation.
+        let mut bytes = [0u8; 101];
+        bytes[80] = 2;
+        bytes[81] = 1;
+        bytes[91] = 2;
+        let Some(block) = Block::decode(&bytes) else { return 1; };
+        if block.transactions.len() != 2 || block.weight() != Some(404)
+            || block.check_commitments(true)
+        {
+            return 2;
+        }
+        let txs = block.transactions.as_slice();
+        if txs[0].version.to_consensus() != 1 || txs[1].version.to_consensus() != 2 {
+            return 3;
+        }
+        let (_, stream) = bytes.as_slice().split_at(81);
+        if Transaction::decode(stream).is_some() {
+            return 4;
+        }
+        bytes[80] = 1;
+        if Block::decode(&bytes).is_some() {
+            return 5;
+        }
+        bytes[80] = 3;
+        if Block::decode(&bytes).is_some() {
+            return 6;
+        }
+        0
+    }
+
+    #[test]
+    fn canonical_counts() -> u8 {
+        let bytes = [0; 81];
+        let Some(empty) = Block::decode(&bytes) else { return 1; };
+        if empty.check_commitments(false) || empty.weight() != Some(324) {
+            return 2;
+        }
+        if Block::decode(&[0; 80]).is_some() || Block::decode(&[0; 82]).is_some() {
+            return 3;
+        }
+        let mut noncanonical = [0; 83];
+        noncanonical[80] = 253;
+        if Block::decode(&noncanonical).is_some() {
+            return 4;
+        }
+        0
+    }
+}
