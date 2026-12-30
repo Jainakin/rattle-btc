@@ -44,7 +44,7 @@ pub fn encode_compact_size(value: u64) -> Vec<u8>
     ensures bounded { (1 ≤ length result) × (length result ≤ 9) }
     ensures round_trip { specs.decode result ≡ Some value }
 {
-    if value <= 253 {
+    if value < 253 {
         return Vec::from([value as u8]);
     }
     if value <= 65535 {
