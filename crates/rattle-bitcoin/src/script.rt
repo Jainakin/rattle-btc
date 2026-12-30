@@ -7,7 +7,7 @@ ghost { use Rattle.rattle_bitcoin.specs.Script as script };
 fn literal_prefix(size: usize) -> u8
     ensures shortest { result ≡ script.prefix size }
 {
-    if size < 75 {
+    if size <= 75 {
         return size as u8;
     }
     if size <= 255 {
