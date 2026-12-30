@@ -11,7 +11,8 @@ See [PLAN.md](PLAN.md) for milestones and [AGENTS.md](AGENTS.md) for the workflo
 All six library roots declare `#![total]`. Bazel enforces the dependency
 graph. The [MIT license](LICENSE) covers new project code. Third-party
 materials retain their [own terms](docs/library-audit.md), including the
-[Bitcoin Core notice](vectors/compact-size/COPYING) for test vectors.
+[Bitcoin Core notice](vectors/compact-size/COPYING), [BIP notices](vectors/BIP-NOTICES)
+and [Trezor notice](vectors/hd/TREZOR-LICENSE).
 
 | Package and target | Owns | Direct workspace dependencies |
 |---|---|---|
@@ -114,6 +115,37 @@ store 32 internal bytes. Use `to_display` before hex formatting and
 An empty tree has an all-zero root. An unpaired final node pairs with
 itself. Two equal siblings already present at any level yield `None`.
 See [the task](tasks/M1.T02.md) for the proof scope and test oracle.
+
+## Keys and addresses
+
+Pass a [network](crates/rattle-bitcoin/src/address.rt) to both
+`encode_address` and `decode_address`. The same string can be valid on
+several chains. Keep the intended network with the address.
+
+| Network | P2PKH version | P2SH version | Witness prefix | Extended keys |
+|---|---|---|---|---|
+| Mainnet | 0 | 5 | bc1 | xpub, xprv |
+| Testnet | 111 | 196 | tb1 | tpub, tprv |
+| Signet | 111 | 196 | tb1 | tpub, tprv |
+| Regtest | 111 | 196 | bcrt1 | tpub, tprv |
+
+`Address` converts P2PKH, P2SH, P2WPKH, P2WSH and P2TR to and from
+scriptPubKeys. For P2TR supply the final output key. Decoding an address
+checks the program format without checking whether the key is spendable.
+`decode_witness` also handles future witness programs. Base58Check accepts
+up to 78 payload bytes, including version bytes, and rejects whitespace.
+
+[PublicKey](crates/rattle-bitcoin/src/curve.rt) handles SEC1 and x-only
+keys. [Xpriv and Xpub](crates/rattle-bitcoin/src/bip32.rt) derive one child
+at the requested index. An invalid child returns `None`. Callers choose
+whether to try the next index. Public derivation rejects hardened indices.
+
+[English BIP39](crates/rattle-bitcoin/src/mnemonic.rt) requires caller
+entropy and a UTF-8 passphrase already normalized to NFKD. Use an empty
+string for no passphrase. Use only public test data. The curve code is
+variable-time and the library makes no guarantee of secret erasure.
+See [M1.T05](tasks/M1.T05.md) for proof coverage and [vectors](vectors/README.md)
+for independent comparisons.
 
 ## Proof limits
 

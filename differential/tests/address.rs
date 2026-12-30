@@ -1,5 +1,7 @@
 #[path = "common/base58.rs"]
 mod base58;
+#[path = "common/bech32.rs"]
+mod bech32;
 mod common;
 
 use bitcoin_hashes::{hash160, sha256};
@@ -21,9 +23,6 @@ fn hex(text: &str) -> Vec<u8> {
         .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
         .collect()
 }
-
-#[path = "common/bech32.rs"]
-mod bech32;
 
 fn witness(hrp: &[u8], version: u8, program: &[u8]) -> Vec<u8> {
     bech32::bech32(hrp, &bech32::program_words(version, program), version != 0)
@@ -147,7 +146,8 @@ fn unsupported_or_invalid() {
                 None,
             );
         }
-        for size in [19, 20, 21, 22] {
+        // The matrix covers valid 21-byte payloads, including all zeroes.
+        for size in [19, 20, 22, 23] {
             compare(b'D', net, &base58::base58check(&vec![0u8; size]), None);
         }
         for version in [4u8, 6, 48, 112, 195, 197] {

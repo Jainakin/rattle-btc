@@ -56,8 +56,12 @@ fn render(bits: &[u8], words: &[&str; 2048]) -> Vec<u8> {
 
 /// Encode 16, 20, 24, 28 or 32 bytes of caller-supplied entropy.
 pub fn mnemonic_from_entropy(entropy: &[u8]) -> Option<Vec<u8>>
-    ensures { elim result [ Some _ ↦ bip39.valid_size (length entropy.now) ≡ true
-                            | None ↦ bip39.valid_size (length entropy.now) ≡ false ] }
+    ensures {
+        elim result [
+          | Some _ ↦ bip39.valid_size (length entropy.now) ≡ true
+          | None ↦ bip39.valid_size (length entropy.now) ≡ false
+        ]
+    }
 {
     if !valid_size(entropy.len()) {
         return None;
@@ -81,8 +85,13 @@ fn parse_bits(phrase: &[u8], words: &[&str]) -> Option<Vec<u8>> {
 
 /// Require the exact English spelling, single spaces and the BIP39 checksum.
 pub fn mnemonic_entropy(phrase: &[u8]) -> Option<Vec<u8>>
-    ensures { elim result [ Some raw ↦ (bip39.valid_size (length raw) ≡ true)
-                            × (length phrase.now ≤ 215) | None ↦ ⊤ ] }
+    ensures {
+        elim result [
+          | Some raw ↦ (bip39.valid_size (length raw) ≡ true)
+              × (length phrase.now ≤ 215)
+          | None ↦ ⊤
+        ]
+    }
 {
     // At most 24 words of eight bytes and 23 spaces.
     if phrase.len() > 215 {
@@ -107,8 +116,13 @@ pub fn mnemonic_entropy(phrase: &[u8]) -> Option<Vec<u8>>
 /// The caller supplies the passphrase in UTF-8 NFKD. Use "" for no passphrase.
 /// English words are already NFKD. Validate them before deriving the seed.
 pub fn seed_from_mnemonic(phrase: &[u8], passphrase_nfkd: &str) -> Option<[u8; 64]>
-    ensures { elim result [ Some seed ↦ (seed ≡ kdf.mnemonic_seed phrase.now passphrase_nfkd.now)
-                            × (length phrase.now ≤ 215) | None ↦ ⊤ ] }
+    ensures {
+        elim result [
+          | Some seed ↦ (seed ≡ kdf.mnemonic_seed phrase.now passphrase_nfkd.now)
+              × (length phrase.now ≤ 215)
+          | None ↦ ⊤
+        ]
+    }
 {
     mnemonic_entropy(phrase)?;
     Some(mnemonic_seed(phrase, passphrase_nfkd.as_bytes()))
