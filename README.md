@@ -147,6 +147,37 @@ variable-time and the library makes no guarantee of secret erasure.
 See [M1.T05](tasks/M1.T05.md) for proof coverage and [vectors](vectors/README.md)
 for independent comparisons.
 
+## Transactions and signatures
+
+[`Transaction::decode`](crates/rattle-bitcoin/src/transaction.rt) reads one
+complete transaction of up to 4,000,000 bytes. It checks each output amount
+and rejects noncanonical lengths, unknown witness flags and superfluous
+witness records. Use `encode(true)` to include witness data when present and
+`encode(false)` for the txid preimage. `weight()` returns weight units and
+virtual bytes. Block weight, total value and spendability need separate checks.
+
+Supply the spent outputs and Script execution context to the
+[signature hash functions](crates/rattle-bitcoin/src/sighash.rt).
+
+- Legacy callers select the script suffix and apply FindAndDelete.
+  The library removes remaining separator opcodes. A missing SINGLE
+  output returns the historical 32-byte value one.
+- SegWit v0 needs the spent amount and raw scriptCode. Keep later separators.
+- Taproot needs the spent outputs in input order. ANYONECANPAY also accepts
+  just the current output. Include the 0x50 byte in a present annex.
+  For tapscript supply the leaf hash and last executed separator position.
+  Use `u32::MAX` for no separator. [Control block verification](crates/rattle-bitcoin/src/taproot.rt)
+  checks the commitment after annex removal. Script execution stays separate.
+
+[Signing and verification](crates/rattle-bitcoin/src/curve.rt) share the
+public key module. BIP340 signing requires explicit auxiliary bytes.
+ECDSA uses RFC6979 with HMAC-SHA256 and emits low S. Verification accepts
+both S forms. [Strict DER](crates/rattle-bitcoin/src/der.rt) includes the
+hash type byte. The caller must use the same type for the digest.
+An empty Script signature can pass the encoding check and still fail
+verification. This code is variable-time. Use only public test data.
+See [M1.T06](tasks/M1.T06.md) for the proof limits.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

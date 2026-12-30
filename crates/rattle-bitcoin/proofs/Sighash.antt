@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sighash {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_bitcoin.crate.needs {𝓁} as needs
+from native.List use replicate
+from std.Path use refl
+
+pub sighash-legacy_sighash-returns-then-index-len-2-clause-single :
+    needs.sighash-legacy_sighash-returns-then-index-len-2-clause-single-goal
+unfolding replicate
+sighash-legacy_sighash-returns-then-index-len-2-clause-single known _ _ _ = refl

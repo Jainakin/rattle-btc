@@ -21,7 +21,7 @@ fn ecdsa(mut body: Vec<u8>, lock: AbsoluteLockTime, flag: u32) -> Option<[u8; 32
 {
     body.extend_from_bytes(&lock.encode());
     body.extend_from_bytes(&flag.to_le_bytes());
-    if body.len() >= 1usize << 61 {
+    if body.len() as u64 >= 1u64 << 61 {
         return None;
     }
     Some(sha256d(body.as_slice()))
@@ -138,7 +138,7 @@ pub fn legacy_sighash(tx: &Transaction, index: usize, script_code: &[u8], flag: 
 fn component(bytes: &[u8]) -> Option<[u8; 32]>
     ensures { elim result [ Some h ↦ h ≡ hash.sha256 bytes.now | None ↦ ⊤ ] }
 {
-    if bytes.len() >= 1usize << 61 {
+    if bytes.len() as u64 >= 1u64 << 61 {
         return None;
     }
     Some(sha256(bytes))
@@ -259,7 +259,7 @@ fn tap_digest(mut message: Vec<u8>, path: Option<([u8; 32], u32)>) -> Option<[u8
         message.push(0);
         message.extend_from_bytes(&pos.to_le_bytes());
     }
-    if message.len() >= (1usize << 61) - 64 {
+    if message.len() as u64 >= (1u64 << 61) - 64 {
         return None;
     }
     Some(tagged_hash(b"TapSighash", message.as_slice()))

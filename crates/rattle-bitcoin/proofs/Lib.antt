@@ -1,3 +1,4 @@
+pub mod Sighash
 pub mod Transaction
 pub mod Bech32
 pub mod Sha

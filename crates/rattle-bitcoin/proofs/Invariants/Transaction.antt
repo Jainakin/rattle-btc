@@ -40,26 +40,26 @@ transaction-put_stacks = record {
 abbrev pub transaction-read_inputs : given.transaction-read_inputs-given
 transaction-read_inputs = record {
     loop-_step = λ now.
-        (length now.inputs ≡ now._step-iterator.start)
-        × (now._step-iterator.start ≤ now._step-iterator.end)
-        × (now._step-iterator.end ≡ now.args.count)
+        (length now.inputs ≡ now._step)
+        × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
         × (41 * length now.inputs + length now.rest.now ≤ length now.args.bytes.now);
 }
 
 abbrev pub transaction-read_outputs : given.transaction-read_outputs-given
 transaction-read_outputs = record {
     loop-_step = λ now.
-        (length now.outputs ≡ now._step-iterator.start)
-        × (now._step-iterator.start ≤ now._step-iterator.end)
-        × (now._step-iterator.end ≡ now.args.count)
+        (length now.outputs ≡ now._step)
+        × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
         × (9 * length now.outputs + length now.rest.now ≤ length now.args.bytes.now);
 }
 
 abbrev pub transaction-read_stack : given.transaction-read_stack-given
 transaction-read_stack = record {
     loop-_step = λ now.
-        (length now.stack ≡ now._step-iterator.start)
-        × (now._step-iterator.start ≤ now._step-iterator.end)
-        × (now._step-iterator.end ≡ now.args.count)
+        (length now.stack ≡ now._step)
+        × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
         × (1 * length now.stack + length now.rest.now ≤ length now.args.bytes.now);
 }

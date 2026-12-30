@@ -17,7 +17,7 @@ pub fn weight_and_vsize(stripped: usize, total: usize) -> Option<(usize, usize)>
         return None;
     }
     let weight = 3 * stripped + total;
-    Some((weight, weight / 4))
+    Some((weight, (weight + 3) / 4))
 }
 
 pub(crate) fn read_count(bytes: &[u8]) -> Option<(usize, &[u8])>
