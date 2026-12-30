@@ -27,9 +27,11 @@ Each library target sets its own visibility because
 [Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
 Only BDK can import Miniscript and Chain from another package. BDK and
 [`//differential/psbt`](differential/psbt/BUILD.bazel) import `rattle_psbt`
-directly. BDK and [`//differential/fees`](differential/fees/BUILD.bazel)
-import `rattle_coinselect` directly. BDK itself is private. The generated
-public source file groups do not provide library targets.
+directly. BDK, [`//differential/fees`](differential/fees/BUILD.bazel)
+and [`//differential/coinselect`](differential/coinselect/BUILD.bazel)
+can import `rattle_coinselect`. The selection binary also uses `rattle_bitcoin`.
+BDK itself is private. The generated public source file groups do not
+provide library targets.
 
 All six crates use the same pinned Rattle standard library because the
 Bitcoin API exposes its types. The differential binaries exchange bytes
@@ -303,6 +305,28 @@ relay rate. An output exactly at the threshold clears the dust check.
 `change_cost` adds the cost of creating one output at the current rate
 and spending it later at a supplied long-term rate. See [M3.T01](tasks/M3.T01.md)
 for the rounding rules, proof scope and independent comparisons.
+
+## Changeless coin selection
+
+Pass [`branch_and_bound`](crates/rattle-coinselect/src/selection.rt)
+your candidate outpoints, values and input weights, then the payment
+amounts and script lengths. [`BnbParams`](crates/rattle-coinselect/src/lib.rt)
+sets the current and long-term fee rates, change script length, future
+input weight and maximum number of search nodes.
+
+The selected inputs pay the recipients and the fee. Any excess above
+the minimum fee goes to miners, up to the cost of creating and spending
+change. The [search](tasks/M3.T02.md) favors lower waste. For example,
+a higher long-term rate can favor spending a heavier input now.
+
+- `None` rejects a request, including duplicate or null outpoints,
+  missing payments and out-of-range totals.
+- `Some(result)` reports how many nodes the search visited. If
+  `complete` is false, the search hit the limit. A larger budget may
+  find a match or improve the current one.
+- `result.selection` contains original candidate indices and the fee
+  breakdown when a match exists. Check that your input estimates cover
+  the signed sizes. The selector does not check spendability or relay policy.
 
 ## Proof limits
 

@@ -1,0 +1,50 @@
+use std::collections::BTreeSet;
+
+ghost { use Rattle.rattle_coinselect.specs.Unique as wire };
+
+pub(crate) fn unique(keys: &[Vec<u8>]) -> bool
+    ensures { result ≡ wire.unique keys.now }
+{
+    let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
+    for key in keys {
+        if !remember(&mut seen, key.as_slice()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn remember<'a>(seen: &mut BTreeSet<&'a [u8]>, key: &'a [u8]) -> bool
+    ensures {
+        (result ≡ not (wire.members seen.old key.now))
+        × (wire.members seen.new ≡ wire.mark (wire.members seen.old) key.now)
+    }
+{
+    seen.insert(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique;
+
+    #[test]
+    fn checks_both_outpoint_fields_and_rejects_nonadjacent_duplicates() -> u8 {
+        let mut keys = Vec::new();
+        if !unique(keys.as_slice()) {
+            return 1;
+        }
+        let first = [0; 36];
+        let mut other_txid = first;
+        other_txid[31] = 1;
+        let mut other_vout = first;
+        other_vout[35] = 1;
+        keys.push(first.to_vec());
+        keys.push(other_txid.to_vec());
+        keys.push(other_vout.to_vec());
+        if !unique(keys.as_slice()) {
+            return 2;
+        }
+        keys.push(first.to_vec());
+        if unique(keys.as_slice()) { 3 } else { 0 }
+    }
+}

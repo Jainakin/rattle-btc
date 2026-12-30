@@ -1,0 +1,41 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_cmp, text_eq
+from Rattle.std.specs.Collections.BTree use BTreeMap, has
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond, false, true
+from std.HLevel use ⊥_prop
+from std.List use List, Mem, Nodup, Nodup-cons, Nodup-nil, [], eq-or-mem_of_mem-cons, not-mem-nil, ◌∷◌
+use std.Logic.Or
+from std.Path use refl, ◌≡◌
+
+abbrev pub Seen : Type 0
+Seen = List ℕ → Bool
+
+abbrev pub mark : Seen → List ℕ → Seen
+mark seen key = λ query. cond (text_eq query key) true (seen query)
+
+abbrev pub check : List (List ℕ) → Seen → Bool
+check [] _ = true
+check (key ∷ rest) seen = cond (seen key) false (check rest (mark seen key))
+
+abbrev pub unique : List (List ℕ) → Bool
+unique keys = check keys (λ _. false)
+
+abbrev pub members : BTreeMap (RefValue (List ℕ)) (Unit {0}) → Seen
+members set = λ query. has (λ (key : RefValue (List ℕ)). text_cmp query key.now) set
+
+-- Every accepted suffix is internally distinct and disjoint from the prefix.
+checked : (keys : List (List ℕ)) (seen : Seen) → check keys seen ≡ true
+    → Nodup keys × ((key : List ℕ) → seen key ≡ true → ¬ Mem key keys)
+checked [] _ _ = (Nodup-nil, λ _ _. not-mem-nil)
+checked (key ∷ rest) seen ok =
+    let next = checked rest (mark seen key) (grind_qf only ok) in
+    let marked : mark seen key key ≡ true =
+      grind_qf only ((text_eq-eq key key).1 refl) in
+    (Nodup-cons.1 (next.1 key marked, next.0),
+      λ query had found. Or.elim ⊥_prop (eq-or-mem_of_mem-cons found)
+        (λ same. grind_qf only (ok, same, had)) (next.1 query (grind_qf only had)))
+
+pub distinct : (keys : List (List ℕ)) → unique keys ≡ true → Nodup keys
+distinct keys ok = (checked keys (λ _. false) ok).0
