@@ -43,7 +43,7 @@ binary (Form.OrD flip a) x y = pair [ 111, 114, 95, 100, 40 ] (wrap a (cond flip
 binary (Form.OrB flip) x y = pair [ 111, 114, 95, 98, 40 ] (cond flip y x) ([ 115, 58 ] ++ cond flip x y)
 binary (Form.OrI flip) x y = pair [ 111, 114, 95, 105, 40 ] (cond flip y x) (cond flip x y)
 binary (Form.Next a swap) x y =
-    (((x ++ [ 44 ]) ++ cond swap [ 115 ] [ 97 ]) ++ letters a) ++ (58 ∷ y)
+    ((((x ++ [ 44 ]) ++ [ cond swap 115 97 ]) ++ letters a) ++ [ 58 ]) ++ y
 binary Form.AddKey x y = (x ++ [ 44 ]) ++ y
 binary _ _ _ = []
 
