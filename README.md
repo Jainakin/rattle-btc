@@ -262,6 +262,22 @@ it starts with the lexicographically smaller encoding and appends missing
 pairs in the other packet's order. A key with two different values fails.
 See [M2.T03](tasks/M2.T03.md) for the merge laws and compatibility checks.
 
+[`psbt.finalize()`](crates/rattle-psbt/src/finalize.rt) returns a new
+packet only if it can complete every input. It checks the signatures
+against the unsigned transaction and funding data. It retains UTXOs,
+v2 transaction fields and extensions, and removes signing metadata.
+It supports P2PK, P2PKH and multisig, including P2SH and P2WSH wrappers,
+native and nested P2WPKH, Taproot key spends and a Taproot leaf with
+one x-only key and CHECKSIG.
+
+[`psbt.extract()`](crates/rattle-psbt/src/extract.rt) requires final
+records for every input. It verifies the supplied scripts and returns
+a `Transaction` without using partial signatures to fill gaps. Both
+methods require funding data for each input and the full previous
+transaction for legacy spends. Check chain state, fees, destinations
+and local relay policy separately. See [M2.T04](tasks/M2.T04.md) for
+the proof boundaries and interoperability tests.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

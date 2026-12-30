@@ -64,6 +64,7 @@ impl Psbt {
             ]
         }
     {
+        if !all_final(self.inputs.as_slice()) { return None; }
         let mut tx = checked_transaction(self)?;
         if tx.inputs.len() != self.inputs.len() { return None; }
         let inputs = final_inputs(self, &tx)?;
