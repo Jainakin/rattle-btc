@@ -64,7 +64,7 @@ fn merge(left: &Psbt, right: &Psbt, a: &[u8], b: &[u8]) -> Option<Psbt>
     match a.cmp(&b) {
         Ordering::Less => ordered(left, right),
         Ordering::Equal => Some(duplicate(left)),
-        Ordering::Greater => ordered(left, right),
+        Ordering::Greater => ordered(right, left),
     }
 }
 

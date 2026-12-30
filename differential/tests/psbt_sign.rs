@@ -254,3 +254,40 @@ fn bip341_all_key_path_signatures_and_v2_permissions() {
         }
     }
 }
+
+// Use the published BIP174 inputs and outputs as a second layout of the
+// same transaction. The signatures must still be the original RFC6979 bytes.
+fn multisig_v2(line: u16) -> Vec<Map> {
+    let v0 = maps(&fixture(174, line));
+    let tx = &v0[0][&[0][..]];
+    let mut v2 = maps(&accepted(BINARY, b'C', &[&[2][..], tx].concat()));
+    for (dst, src) in v2.iter_mut().zip(v0).skip(1) {
+        for (k, v) in src {
+            assert_eq!(dst.insert(k, v), None);
+        }
+    }
+    v2
+}
+
+#[test]
+fn signed_v2_combination_cannot_reopen_edits_or_change_sequences() {
+    let mut signed = vec![];
+    for (keys, line) in [(0, 811), (2, 819)] {
+        let mut raw = packet(&multisig_v2(803));
+        for i in 0..2 {
+            raw = accepted(BINARY, b'S', &request(i as u32, 0, 1, KEYS[keys + i], &raw));
+        }
+        assert_eq!(maps(&raw), multisig_v2(line));
+        signed.push(raw);
+    }
+    compatible(&signed[0], &signed[1], &multisig_v2(824));
+    let mut edits = multisig_v2(803);
+    edits[0].insert(vec![6], vec![3]);
+    conflict(&signed[0], &packet(&edits));
+    let mut edits = multisig_v2(803);
+    assert_eq!(
+        edits[1].insert(vec![0x10], 0xffff_fffeu32.to_le_bytes().to_vec()),
+        None
+    );
+    conflict(&signed[1], &packet(&edits));
+}

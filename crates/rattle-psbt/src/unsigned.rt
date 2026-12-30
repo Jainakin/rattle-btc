@@ -23,7 +23,7 @@ fn choose(
 }
 
 // Each constrained input must allow the chosen unit. BIP370 breaks ties
-// in favor of height. The codec already rejects zero and mixed-unit fields.
+// in favor of height. The codec already rejects zero and out-of-range lock fields.
 fn lock_time(psbt: &Psbt) -> Option<AbsoluteLockTime> {
     let fallback = match psbt.global.get(&[3]) {
         Some(raw) => decode_u32(raw)?,

@@ -236,6 +236,32 @@ control block structure and depth-first script trees. Imports preserve
 even leaf versions. Setters also reject BIP341's reserved `0x50`. These
 checks do not verify a spending commitment or execute scripts.
 
+### Signing and combining
+
+[`Psbt::unsigned_transaction`](crates/rattle-psbt/src/unsigned.rt)
+returns the unsigned transaction with its signing sequences and the
+BIP370 lock time. Incompatible lock requirements fail.
+
+[`Psbt::sign(index, &signer, flag)`](crates/rattle-psbt/src/signer.rt)
+takes an explicit key and sighash byte. Use `Signer::Ecdsa` for compressed
+P2PKH, native or nested P2WPKH, and standard compressed-key multisig in
+bare, P2SH or native or nested P2WSH form. `Signer::Schnorr` takes the
+internal key and auxiliary randomness for a Taproot key-path spend.
+Provide the Merkle root for a script tree. The signer checks the output
+key after applying the tweak. It never selects a key from a derivation
+path. A failed signing attempt leaves all maps unchanged.
+
+Use only public fixtures and disposable regtest keys. This variable-time
+signer checks the requested input and its funding data. It cannot verify
+that amounts supplied by a peer are genuine or approve a fee or destination
+on your behalf.
+
+[`a.combine(&b)`](crates/rattle-psbt/src/combine.rt) returns a new PSBT.
+It preserves an identical packet byte for byte. For compatible packets,
+it starts with the lexicographically smaller encoding and appends missing
+pairs in the other packet's order. A key with two different values fails.
+See [M2.T03](tasks/M2.T03.md) for the merge laws and compatibility checks.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of
