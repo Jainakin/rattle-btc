@@ -1,0 +1,133 @@
+use crate::{Txid, decode_u32, encode_u32};
+
+ghost { use Rattle.rattle_bitcoin.specs.Outpoint as wire };
+ghost { from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp };
+ghost { from native.List use replicate };
+
+/// The transaction and output index referenced by an input.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct OutPoint {
+    txid: Txid,
+    vout: u32,
+}
+
+impl OutPoint {
+    pub fn new(txid: Txid, vout: u32) -> Self
+        ensures { (result.txid ≡ txid) × (result.vout ≡ vout) }
+    {
+        Self { txid, vout }
+    }
+
+    pub fn txid(self) -> Txid
+        ensures { result ≡ self.txid }
+    {
+        self.txid
+    }
+
+    pub fn vout(self) -> u32
+        ensures { result ≡ self.vout }
+    {
+        self.vout
+    }
+
+    /// The sentinel used by the input of a coinbase transaction.
+    pub fn is_null(self) -> bool
+        ensures {
+            result ≡ (eqb self.vout 4294967295
+                && list_eq (λ x y. is_eq (nat_cmp x y)) self.txid.bytes (replicate 32 0))
+        }
+    {
+        self.vout == u32::MAX && self.txid.to_internal() == [0; 32]
+    }
+
+    pub fn encode(self) -> [u8; 36]
+        ensures bytes { result ≡ wire.encode self }
+        ensures round_trip { wire.decode result ≡ Some self }
+    {
+        let mut bytes = [0; 36];
+        let (id, index) = bytes.as_mut_slice().split_at_mut(32);
+        id.copy_from_slice(&self.txid.to_internal());
+        index.copy_from_slice(&encode_u32(self.vout));
+        bytes
+    }
+
+    /// Accept exactly 32 internal txid bytes and one little-endian u32.
+    pub fn decode(bytes: &[u8]) -> Option<Self>
+        ensures exact { result ≡ wire.decode bytes.now }
+        ensures canonical { elim result [ Some point ↦ bytes.now ≡ wire.encode point | None ↦ ⊤ ] }
+    {
+        let (id, index) = bytes.split_first_chunk::<32>()?;
+        Some(Self::new(Txid::from_internal(*id), decode_u32(index)?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::OutPoint;
+    use crate::Txid;
+
+    #[test]
+    fn internal_txid_then_little_endian_index() -> u8 {
+        // Core's transaction_tests.cpp builds 4500 inputs with this txid.
+        let id = Txid::from_display([
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0,
+        ]);
+        let wire = [
+            0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            2, 1, 0, 0,
+        ];
+        if OutPoint::new(id, 258).encode() != wire {
+            return 1;
+        }
+        let Some(point) = OutPoint::decode(&wire) else {
+            return 2;
+        };
+        if point.txid() != id || point.vout() != 258 {
+            return 3;
+        }
+        0
+    }
+
+    #[test]
+    fn null_requires_both_fields() -> u8 {
+        let zero = Txid::from_internal([0; 32]);
+        let wire = [
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0xff, 0xff, 0xff, 0xff,
+        ];
+        let Some(null) = OutPoint::decode(&wire) else {
+            return 1;
+        };
+        if !null.is_null() || null != OutPoint::new(zero, u32::MAX) || null.encode() != wire {
+            return 2;
+        }
+        if OutPoint::new(zero, 0).is_null() {
+            return 3;
+        }
+        let mut last = [0; 32];
+        last[31] = 1;
+        if OutPoint::new(Txid::from_internal(last), u32::MAX).is_null() {
+            return 4;
+        }
+        0
+    }
+
+    #[test]
+    fn requires_one_complete_outpoint() -> u8 {
+        if OutPoint::decode(&[]).is_some()
+            || OutPoint::decode(&[0; 31]).is_some()
+            || OutPoint::decode(&[0; 32]).is_some()
+            || OutPoint::decode(&[0; 35]).is_some()
+            || OutPoint::decode(&[0; 37]).is_some()
+        {
+            return 1;
+        }
+        if OutPoint::decode(&[0; 36]) != Some(OutPoint::new(Txid::from_internal([0; 32]), 0)) {
+            return 2;
+        }
+        0
+    }
+}

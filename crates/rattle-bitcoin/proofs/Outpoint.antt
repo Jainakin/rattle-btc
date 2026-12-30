@@ -1,0 +1,13 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.core.specs.Lemmas.Lists use before_pushed
+from native.List use drop, drop_left, length, take-append-drop
+from std.List use List, ◌++◌
+from std.Path use ap, ◌∙◌, ◌≡◌
+
+pub after_prefix : (front back : List ℕ) (n : ℕ)
+    → n ≡ length front → drop n (front ++ back) ≡ back
+after_prefix front back _ size =
+    ap (λ k. drop k (front ++ back)) size ∙ drop_left front back
+
+pub ruleset outpoint-default_tactic = (auto, before_pushed, after_prefix, take-append-drop)

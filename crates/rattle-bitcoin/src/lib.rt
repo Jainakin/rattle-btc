@@ -1,17 +1,23 @@
 #![total]
 
+mod amount;
 mod bounded;
 mod digest;
 mod identifiers;
+mod locktime;
 mod merkle;
+mod outpoint;
 mod ripe;
 mod sha;
 
 use digest::parent;
+pub use amount::Amount;
 pub use bounded::{read_bytes, write_bytes};
 pub use digest::{hash160, ripemd160, sha256, sha256d, tagged_hash};
 pub use identifiers::{BlockHash, Txid, Wtxid};
+pub use locktime::{AbsoluteLockTime, BlockContext, RelativeLockTime, Sequence, Version};
 pub use merkle::merkle_root;
+pub use outpoint::OutPoint;
 
 #[cfg(test)]
 mod tests;

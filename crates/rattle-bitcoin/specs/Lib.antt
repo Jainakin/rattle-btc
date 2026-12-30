@@ -2,6 +2,9 @@ pub mod Sha
 pub mod Ripe
 pub mod Hash
 pub mod Merkle
+pub mod Amount
+pub mod Locks
+pub mod Outpoint
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian

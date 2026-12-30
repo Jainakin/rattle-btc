@@ -1,0 +1,16 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.rattle_bitcoin.types use outpoint-OutPoint as OutPoint
+from native.Bool use eqb
+from native.List use drop, length, take
+from std.Bool use cond
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+
+abbrev pub encode : OutPoint → List ℕ
+encode point = point.txid.bytes ++ little_endian 4 point.vout
+
+abbrev pub decode : List ℕ → Option OutPoint
+decode bytes = cond (eqb (length bytes) 36)
+    (some (record { txid = record { bytes = take 32 bytes }; vout = of_little_endian (drop 32 bytes) }))
+    none

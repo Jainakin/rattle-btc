@@ -97,3 +97,57 @@ The 4096-byte payload limit applies to the test process.
 [bip340-hash]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340/reference.py#L24-L26
 [hashes]: https://github.com/rust-bitcoin/rust-bitcoin/tree/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/hashes
 [hashes-license]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/LICENSE
+
+## Amounts, locktimes and outpoints
+
+The [field tests](../differential/tests/fields.rs) use Bitcoin Core at
+`361336edc54e2215eb48f2f0bbd8974327817145` under the [MIT license](compact-size/COPYING).
+
+- [outpoint.bin](fields/outpoint.bin) contains bytes 5 through 40, counted
+  from zero, of the [basic transaction][basic-tx]. The four version bytes
+  and one input-count byte precede this field. The exact bytes are
+  `6bff7fcd4f8565ef406dd5d63d4ff94f318fe82027fd4dc451b04474019f74b400000000`.
+  Reversing the first 32 bytes gives the displayed txid
+  `b4749f017444b051c44dfd2720e88f314ff94f3dd6d56d40ef65854fcd7fff6b`.
+  The last four bytes give output index 0. The [Rattle test](../crates/rattle-bitcoin/src/outpoint.rt)
+  also takes index 258 from [Core's input loop][input-loop]. Its wire bytes
+  are `0001`, 30 zero bytes and `02010000`.
+- [MoneyRangeTest][money-test] accepts 0, 1 and the [maximum][money-limit]
+  of 2,100,000,000,000,000 satoshis. It rejects -1 and the maximum plus
+  one. These rejected amounts encode as `ffffffffffffffff` and
+  `0140075af0750700` in signed little-endian order. The second value also
+  fails [GetValueOut][field-tests].
+  The Rust tests use 128-bit arithmetic and reject results outside that
+  range. Division rounds down and rejects a zero divisor.
+- [Core's finality tests][field-tests] use locktime and height 100 with
+  block time 0. Two final sequences pass. Replacing either `ffffffff`
+  with `feffffff` on the wire fails. For a one-block delay at height
+  100, versions 0 and 1 impose no lock. Versions 2 and 4,294,967,295
+  give a last invalid height of 100, so 101 is the first eligible height.
+
+The generated lock cases follow [BIP65][cltv-rules] and [BIP68][relative-rules]
+at `3410119719cea7e2f5703393719aa7e907b9da4c`. BIP65 is public domain.
+The tests use the rules without copying BIP68 text or code. They compare
+decoded signed operands on both sides of [Core's 500,000,000 threshold][threshold].
+For each relative lock, Rust calculates the [last invalid height or time][sequence-locks]
+in signed 64-bit arithmetic. Cases include equality, one block or second
+on either side, disabled locks, coinbase inputs and reserved bits.
+
+[Rust-bitcoin's decoders][array-decoder] at
+`0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb` check fixed field widths.
+The crate uses [CC0-1.0][hashes-license]. The tests remove every nonempty
+suffix and append a single `a5` byte in a separate case. Both changes
+must fail. The [test process](../differential/fields/src/main.rt) uses
+big-endian numbers and display-order txids to check each wire direction
+independently.
+
+[basic-tx]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/transaction_tests.cpp#L378-L387
+[input-loop]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/transaction_tests.cpp#L511-L517
+[money-test]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/amount_tests.cpp#L14-L21
+[money-limit]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/amount.h#L12-L27
+[field-tests]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/transaction_tests.cpp#L1187-L1241
+[cltv-rules]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0065.mediawiki#L19-L30
+[relative-rules]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0068.mediawiki#L24-L53
+[threshold]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.h#L48-L53
+[sequence-locks]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/tx_verify.cpp#L23-L115
+[array-decoder]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/consensus_encoding/src/decode/decoders.rs#L425-L527

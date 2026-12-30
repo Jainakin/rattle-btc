@@ -1,0 +1,24 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌^◌, ◌≤◌
+from native.Bool use leb
+from std.Bool use cond
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Bitcoin Core's MAX_MONEY, in satoshis.
+abbrev pub limit : ℕ
+limit = 21000000 * 100000000
+
+abbrev pub check : ℕ → Option ℕ
+check n = cond (leb n limit) (some n) none
+
+abbrev pub Bounded : Option ℕ → Type 0
+Bounded none = Unit {0}
+Bounded (some n) = n ≤ limit
+
+abbrev pub parse : Option ℕ → Option ℕ
+parse none = none
+parse (some bits) = check bits
+
+-- Every negative int64_t has the high bit set in the unsigned wire word.
+pub reject_negative : (bits : ℕ) → 2 ^ 63 ≤ bits → parse (some bits) ≡ none
+reject_negative bits high = grind
