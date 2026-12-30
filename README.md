@@ -200,6 +200,21 @@ padding an odd row. The witness tree uses a zero coinbase leaf.
 Callers still need to validate the chain context, transactions and scripts.
 See [M1.T07](tasks/M1.T07.md) for the proof limits.
 
+## Partially signed transactions
+
+[`Psbt::decode`](crates/rattle-psbt/src/wire.rt) reads one binary BIP174
+v0 or BIP370 v2 PSBT. `encode()` checks the edited maps before writing
+every pair in the original order. Keys include the type and key data,
+and must be unique within each map. Keep unknown and proprietary fields
+when editing the global, input and output maps. Use [`decode_base64` and
+`encode_base64`](crates/rattle-psbt/src/base64.rt) for padded text.
+
+The codec accepts canonical 64-bit key types and proprietary subtypes.
+[Bitcoin Core 32.2 rejects identifiers above 33,554,432](tasks/M2.T01.md#identifier-limits-and-rpc-reproduction).
+For interoperability, stay within that range. Decoding checks map structure
+and field formats. It does not establish that an input is spendable or
+that a signature authorizes the transaction.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

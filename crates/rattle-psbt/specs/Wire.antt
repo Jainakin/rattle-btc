@@ -1,0 +1,39 @@
+from Prim.Native.Nat use ℕ
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_psbt.specs.Unique use unique
+from Rattle.rattle_psbt.types use Map, Pair, Psbt
+from native.List use length
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], foldl, foldl-append, ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub distinct_maps : List Map → Bool
+distinct_maps [] = true
+distinct_maps (m ∷ ms) = unique m.pairs && distinct_maps ms
+
+abbrev pub distinct : Psbt → Bool
+distinct p = unique p.global.pairs && distinct_maps p.inputs && distinct_maps p.outputs
+
+abbrev pub field : Bytes → Bytes → Bytes
+field acc bytes = (acc ++ encode (length bytes)) ++ bytes
+
+abbrev pub append_pair : Bytes → Pair → Bytes
+append_pair acc pair = field (field acc pair.key) pair.value
+
+abbrev pub append_map : Bytes → Map → Bytes
+append_map acc m = foldl append_pair acc m.pairs ++ [ 0 ]
+
+abbrev pub serialize : Psbt → Bytes
+serialize p =
+    let header = append_map [ 0x70, 0x73, 0x62, 0x74, 0xff ] p.global in
+    foldl append_map (foldl append_map header p.inputs) p.outputs
+
+-- Split at an arbitrary record. Even when no type-specific decoder exists,
+-- the next bytes are the full framed key and value, in their original place.
+pub keeps_pair : (acc : Bytes) (before after : List Pair) (entry : Pair)
+    → foldl append_pair acc (before ++ (entry ∷ after))
+      ≡ foldl append_pair (field (field (foldl append_pair acc before) entry.key) entry.value) after
+keeps_pair acc before after entry = foldl-append append_pair acc before (entry ∷ after)

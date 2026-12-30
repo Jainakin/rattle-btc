@@ -1,0 +1,32 @@
+use std::io::{self, Read};
+use rattle_psbt::{Psbt, decode_base64, encode_base64};
+
+fn run(input: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = input.split_first()?;
+    match *op {
+        b'B' => Psbt::decode(bytes)?.encode(),
+        b'D' => Psbt::decode(decode_base64(bytes)?.as_slice())?.encode(),
+        b'E' => encode_base64(Psbt::decode(bytes)?.encode()?.as_slice()),
+        b'I' => {
+            let p = Psbt::decode(bytes)?;
+            let mut info = p.version()?.to_le_bytes().to_vec();
+            info.extend_from_bytes(&u32::try_from(p.inputs.len()).ok()?.to_le_bytes());
+            info.extend_from_bytes(&u32::try_from(p.outputs.len()).ok()?.to_le_bytes());
+            Some(info)
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(133_333_338).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = run(request.as_slice()) else { return 2; };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

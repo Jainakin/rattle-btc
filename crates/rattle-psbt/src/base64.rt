@@ -1,0 +1,210 @@
+//! BIP174 text transport uses the padded RFC 4648 §4 alphabet.
+
+ghost { use Rattle.rattle_psbt.specs.Base64 as twin };
+ghost { from std.List use foldl };
+
+const MAX_BYTES: usize = 100_000_000;
+const MAX_TEXT: usize = 133_333_336;
+
+fn symbol(n: u8) -> u8
+    requires { n < 64 }
+    ensures { result ≡ twin.symbol n }
+{
+    if n < 26 {
+        b'A' + n
+    } else if n < 52 {
+        b'a' + (n - 26)
+    } else if n < 62 {
+        b'0' + (n - 52)
+    } else if n == 62 {
+        b'+'
+    } else {
+        b'/'
+    }
+}
+
+fn quartet(bytes: &[u8]) -> [u8; 4]
+    requires { (1 ≤ length bytes.now) × (length bytes.now ≤ 3) }
+    ensures { result ≡ twin.quartet bytes.now }
+{
+    let n = bytes.len();
+    let a = bytes[0];
+    let b = if n >= 2 { bytes[1] } else { 0 };
+    let c = if n == 3 { bytes[2] } else { 0 };
+    [
+        symbol(a / 4),
+        symbol(a % 4 * 16 + b / 16),
+        if n >= 2 { symbol(b % 16 * 4 + c / 64) } else { b'=' },
+        if n == 3 { symbol(c % 64) } else { b'=' },
+    ]
+}
+
+fn encode_groups(mut out: Vec<u8>, groups: &[[u8; 3]]) -> Vec<u8>
+    ensures wire { result ≡ foldl twin.append_group out groups.now }
+    ensures count { length result ≡ length out + 4 * length groups.now }
+{
+    for group in groups {
+        out.extend_from_bytes(&quartet(group));
+    }
+    out
+}
+
+/// Encode raw bytes. PSBT validation belongs to Psbt::decode.
+pub fn encode_base64(bytes: &[u8]) -> Option<Vec<u8>>
+    ensures wire {
+        elim result [
+          | Some text ↦ text ≡ twin.encode bytes.now
+          | None ↦ 100000000 < length bytes.now
+        ]
+    }
+    ensures bounds {
+        elim result [
+          | Some text ↦ (length bytes.now ≤ 100000000) × (length text ≤ 133333336)
+              × (length text ≡ (length bytes.now + 2) / 3 * 4)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if bytes.len() > MAX_BYTES {
+        return None;
+    }
+    let groups = bytes.as_chunks::<3>().0;
+    let (_, tail) = bytes.split_at(groups.len() * 3);
+    let size = (bytes.len() + 2) / 3 * 4;
+    let mut out = encode_groups(Vec::with_capacity(size), groups);
+    if !tail.is_empty() {
+        out.extend_from_bytes(&quartet(tail));
+    }
+    Some(out)
+}
+
+fn value(byte: u8) -> Option<u8>
+    ensures { elim result [ Some n ↦ (n < 64) × (twin.symbol n ≡ byte) | None ↦ ⊤ ] }
+{
+    if byte >= b'A' && byte <= b'Z' {
+        Some(byte - b'A')
+    } else if byte >= b'a' && byte <= b'z' {
+        Some(byte - b'a' + 26)
+    } else if byte >= b'0' && byte <= b'9' {
+        Some(byte - b'0' + 52)
+    } else if byte == b'+' {
+        Some(62)
+    } else if byte == b'/' {
+        Some(63)
+    } else {
+        None
+    }
+}
+
+fn decode_group(group: &[u8; 4]) -> Option<([u8; 3], usize)>
+    ensures { elim result [ Some pair ↦ (1 ≤ pair.1) × (pair.1 ≤ 3) | None ↦ ⊤ ] }
+{
+    let a = value(group[0])?;
+    let b = value(group[1])?;
+    let first = a * 4 + b / 16;
+    if group[2] == b'=' {
+        if group[3] != b'=' || b % 16 != 0 {
+            return None;
+        }
+        return Some(([first, 0, 0], 1));
+    }
+    let c = value(group[2])?;
+    let second = b % 16 * 16 + c / 4;
+    if group[3] == b'=' {
+        if c % 4 != 0 {
+            return None;
+        }
+        return Some(([first, second, 0], 2));
+    }
+    let d = value(group[3])?;
+    Some(([first, second, c % 4 * 64 + d], 3))
+}
+
+fn decode_groups(mut out: Vec<u8>, groups: &[[u8; 4]]) -> Option<Vec<u8>>
+    ensures count {
+        elim result [ Some bytes ↦ length bytes ≡ length out + 3 * length groups.now | None ↦ ⊤ ]
+    }
+{
+    for group in groups {
+        let (bytes, used) = decode_group(group)?;
+        if used != 3 {
+            return None;
+        }
+        out.extend_from_bytes(&bytes);
+    }
+    Some(out)
+}
+
+/// Reject whitespace, misplaced padding and nonzero unused bits.
+pub fn decode_base64(text: &[u8]) -> Option<Vec<u8>>
+    ensures bounds {
+        elim result [
+          | Some bytes ↦ (length text.now ≤ 133333336) × (length bytes ≤ 100000000)
+              × (length text.now ≡ (length bytes + 2) / 3 * 4)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if text.len() > MAX_TEXT || text.len() % 4 != 0 {
+        return None;
+    }
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    // Only the last quartet can contain padding. Check the exact size before allocating.
+    let (last, groups) = text.as_chunks::<4>().0.split_last()?;
+    let (tail, used) = decode_group(last)?;
+    let size = groups.len() * 3 + used;
+    if size > MAX_BYTES {
+        return None;
+    }
+    let mut out = decode_groups(Vec::with_capacity(size), groups)?;
+    out.extend_from_bytes(tail.as_slice().split_at(used).0);
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{decode_base64, encode_base64};
+
+    fn check(bytes: &[u8], text: &[u8]) -> bool {
+        encode_base64(bytes) == Some(text.to_vec()) && decode_base64(text) == Some(bytes.to_vec())
+    }
+
+    #[test]
+    fn rfc4648_vectors() -> u8 {
+        if !check(b"", b"") || !check(b"f", b"Zg==") || !check(b"fo", b"Zm8=")
+            || !check(b"foo", b"Zm9v") || !check(b"foob", b"Zm9vYg==")
+            || !check(b"fooba", b"Zm9vYmE=") || !check(b"foobar", b"Zm9vYmFy")
+        {
+            return 1;
+        }
+        if !check(&[0xfb, 0xff, 0x00], b"+/8A")
+            || !check(&[0xff], b"/w==") || !check(&[0x70, 0x73, 0x62, 0x74, 0xff], b"cHNidP8=")
+        {
+            return 2;
+        }
+        0
+    }
+
+    #[test]
+    fn reject_noncanonical_text() -> u8 {
+        if decode_base64(b"Zg").is_some() || decode_base64(b"Zg=").is_some()
+            || decode_base64(b"Zg===").is_some() || decode_base64(b"Z===").is_some()
+            || decode_base64(b"=g==").is_some() || decode_base64(b"Zg=A").is_some()
+            || decode_base64(b"Zg==Zm9v").is_some() || decode_base64(b"Zm8=Zm9v").is_some()
+        {
+            return 1;
+        }
+        if decode_base64(b"Zh==").is_some() || decode_base64(b"Zm9=").is_some() {
+            return 2;
+        }
+        if decode_base64(b"Zm v").is_some() || decode_base64(b"Zm9\n").is_some()
+            || decode_base64(b"_w==").is_some() || decode_base64(b"-w==").is_some()
+            || decode_base64(&[0, 65, 65, 65]).is_some() || decode_base64(&[65, 65, 65, 255]).is_some()
+        {
+            return 3;
+        }
+        0
+    }
+}

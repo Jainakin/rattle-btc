@@ -1,0 +1,310 @@
+//! BIP174 and BIP370 field shapes. Map order has no bearing on the version.
+
+use crate::{Map, Pair};
+use rattle_bitcoin::{
+    AbsoluteLockTime, PublicKey, Transaction, TxIn, decode_size, decode_u32, hash160,
+    read_compact_size, read_count, read_var_bytes, ripemd160, sha256, sha256d, valid_der,
+};
+
+ghost { use Rattle.rattle_bitcoin.specs.Compact as compact };
+ghost { use Rattle.rattle_psbt.specs.Fields as checks };
+
+fn unsigned(inputs: &[TxIn]) -> bool
+    ensures { result ≡ checks.unsigned inputs.now }
+{
+    for input in inputs {
+        if !input.script_sig.is_empty() || !input.witness.is_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+fn present(pairs: &[Pair], tag: u8) -> bool
+    ensures { result ≡ checks.present tag pairs.now }
+{
+    for pair in pairs {
+        if let Some((first, rest)) = pair.key.as_slice().split_first() {
+            if tag == *first && rest.is_empty() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// The proprietary identifier has a bounded byte length. Its subtype, like
+// the type itself, can use the full CompactSize integer range.
+fn key_parts(bytes: &[u8]) -> Option<(u64, &[u8])>
+    ensures canonical {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ (length pair.1.now < length bytes.now)
+            × (bytes.now ≡ compact.encode pair.0 ++ pair.1.now)
+        ]
+    }
+{
+    let (kind, data) = read_compact_size(bytes)?;
+    if kind == 0xfc {
+        let (_, rest) = read_var_bytes(data)?;
+        let _ = read_compact_size(rest)?;
+    }
+    Some((kind, data))
+}
+
+fn xpub(data: &[u8], path: &[u8]) -> bool {
+    let Some((prefix, body)) = data.split_first_chunk::<4>() else { return false; };
+    let network = u32::from_be_bytes(*prefix);
+    if network != 0x0488_b21e && network != 0x0435_87cf {
+        return false;
+    }
+    let Some((depth, body)) = body.split_first() else { return false; };
+    let Some((parent, body)) = body.split_first_chunk::<8>() else { return false; };
+    let Some((_, key)) = body.split_first_chunk::<32>() else { return false; };
+    if *depth == 0 && *parent != [0; 8] {
+        return false;
+    }
+    path.len() == 4 + 4 * (*depth as usize) && key.len() == 33 && PublicKey::parse(key).is_some()
+}
+
+pub(crate) fn layout(global: &Map) -> Option<(u32, usize, usize)>
+    ensures supported {
+        elim result [ Some counts ↦ (counts.0 ≡ 0) ⊎ (counts.0 ≡ 2) | None ↦ ⊤ ]
+    }
+{
+    let mut version = 0;
+    let mut legacy: Option<(usize, usize)> = None;
+    let mut tx_version = false;
+    let mut optional_v2 = false;
+    let mut inputs: Option<usize> = None;
+    let mut outputs: Option<usize> = None;
+    for pair in global.pairs.as_slice() {
+        let (kind, data) = key_parts(pair.key.as_slice())?;
+        let value = pair.value.as_slice();
+        if kind == 1 {
+            if !xpub(data, value) {
+                return None;
+            }
+        } else if kind <= 6 || kind == 0xfb {
+            if !data.is_empty() {
+                return None;
+            }
+            if kind == 0 {
+                let tx = Transaction::decode_legacy(value)?;
+                if !unsigned(tx.inputs.as_slice()) {
+                    return None;
+                }
+                legacy = Some((tx.inputs.len(), tx.outputs.len()));
+            } else if kind == 2 {
+                if value.len() != 4 {
+                    return None;
+                }
+                tx_version = true;
+            } else if kind == 4 {
+                inputs = Some(decode_size(value)?);
+            } else if kind == 5 {
+                outputs = Some(decode_size(value)?);
+            } else if kind == 0xfb {
+                version = decode_u32(value)?;
+            } else {
+                if (kind == 3 && value.len() != 4) || (kind == 6 && value.len() != 1) {
+                    return None;
+                }
+                optional_v2 = true;
+            }
+        }
+    }
+    if version == 0 {
+        if tx_version || optional_v2 || inputs.is_some() || outputs.is_some() {
+            return None;
+        }
+        let (n, m) = legacy?;
+        return Some((0, n, m));
+    }
+    if version != 2 || legacy.is_some() || !tx_version {
+        return None;
+    }
+    Some((2, inputs?, outputs?))
+}
+
+fn derivation(data: &[u8], path: &[u8]) -> bool {
+    path.len() >= 4 && path.len() % 4 == 0 && PublicKey::parse(data).is_some()
+}
+
+fn partial_signature(data: &[u8], value: &[u8]) -> bool {
+    let Some(last) = value.last() else { return false; };
+    let mode = *last & 0x7f;
+    mode >= 1 && mode <= 3 && valid_der(value) && PublicKey::parse(data).is_some()
+}
+
+fn witness_utxo(value: &[u8]) -> bool {
+    let Some((_, script)) = value.split_first_chunk::<8>() else { return false; };
+    let Some((_, rest)) = read_var_bytes(script) else { return false; };
+    rest.is_empty()
+}
+
+fn final_witness(value: &[u8]) -> bool {
+    let Some((count, mut rest)) = read_count(value) else { return false; };
+    if count > rest.len() {
+        return false;
+    }
+    for _step in 0..count {
+        let Some((_, tail)) = read_var_bytes(rest) else { return false; };
+        rest = tail;
+    }
+    rest.is_empty()
+}
+
+fn locktime(value: &[u8], time: bool) -> bool {
+    let Some(lock) = AbsoluteLockTime::decode(value) else { return false; };
+    lock.to_consensus() != 0 && lock.is_time() == time
+}
+
+fn input_field(kind: u64, data: &[u8], value: &[u8], version: u32) -> bool {
+    if value.len() > 33_554_432 {
+        return false;
+    }
+    if kind >= 0x0e && kind <= 0x12 && (version != 2 || !data.is_empty()) {
+        return false;
+    }
+    match kind {
+        0x00 => data.is_empty() && Transaction::decode(value).is_some(),
+        0x01 => data.is_empty() && witness_utxo(value),
+        0x02 => partial_signature(data, value),
+        0x03 => data.is_empty() && value.len() == 4,
+        0x04 => data.is_empty(),
+        0x05 => data.is_empty(),
+        0x06 => derivation(data, value),
+        0x07 => data.is_empty(),
+        0x08 => data.is_empty() && final_witness(value),
+        0x0a => data.len() == 20 && data == &ripemd160(value),
+        0x0b => data.len() == 32 && data == &sha256(value),
+        0x0c => data.len() == 20 && data == &hash160(value),
+        0x0d => data.len() == 32 && data == &sha256d(value),
+        0x0e => value.len() == 32,
+        0x0f => value.len() == 4,
+        0x10 => value.len() == 4,
+        0x11 => locktime(value, true),
+        0x12 => locktime(value, false),
+        _ => true,
+    }
+}
+
+pub(crate) fn valid_input(map: &Map, version: u32) -> bool
+    ensures mandatory {
+        result ≡ true → (version ≡ 0) ⊎ ((version ≡ 2)
+            × (checks.present 14 map.now.pairs ≡ true) × (checks.present 15 map.now.pairs ≡ true))
+    }
+{
+    let pairs = map.pairs.as_slice();
+    for pair in pairs {
+        let Some((kind, data)) = key_parts(pair.key.as_slice()) else { return false; };
+        if !input_field(kind, data, pair.value.as_slice(), version) {
+            return false;
+        }
+    }
+    version == 0 || (version == 2 && present(pairs, 0x0e) && present(pairs, 0x0f))
+}
+
+pub(crate) fn valid_output(map: &Map, version: u32) -> bool
+    ensures mandatory {
+        result ≡ true → (version ≡ 0) ⊎ ((version ≡ 2)
+            × (checks.present 3 map.now.pairs ≡ true) × (checks.present 4 map.now.pairs ≡ true))
+    }
+{
+    let pairs = map.pairs.as_slice();
+    for pair in pairs {
+        let Some((kind, data)) = key_parts(pair.key.as_slice()) else { return false; };
+        let value = pair.value.as_slice();
+        let valid = match kind {
+            0 => data.is_empty(),
+            1 => data.is_empty(),
+            2 => derivation(data, value),
+            3 => version == 2 && data.is_empty() && value.len() == 8,
+            4 => version == 2 && data.is_empty(),
+            _ => true,
+        };
+        if !valid {
+            return false;
+        }
+    }
+    version == 0 || (version == 2 && present(pairs, 3) && present(pairs, 4))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Map, Pair, Psbt};
+
+    fn field(key: &[u8], value: &[u8]) -> Pair {
+        Pair { key: key.to_vec(), value: value.to_vec() }
+    }
+
+    fn global_field(key: &[u8], value: &[u8]) -> bool {
+        // BIP174's empty unsigned transaction.
+        let mut pairs = Vec::new();
+        pairs.push(field(&[0], &[0; 10]));
+        pairs.push(field(key, value));
+        let psbt = Psbt { global: Map { pairs }, inputs: Vec::new(), outputs: Vec::new() };
+        psbt.encode().is_some()
+    }
+
+    #[test]
+    fn key_prefixes() -> u8 {
+        if global_field(&[], &[]) || global_field(&[0xfd, 0xfb, 0], &[0; 4])
+            || global_field(&[0xfe, 0, 0], &[]) || global_field(&[0xfb, 1], &[0; 4])
+            || global_field(&[0xfc, 1, 9], &[]) || global_field(&[0xfc, 0, 0xfd, 1, 0], &[])
+            || global_field(&[0xfc, 0xfd, 1, 0, 9, 0], &[])
+        {
+            return 1;
+        }
+        if !global_field(&[0xfb], &[0; 4]) || !global_field(&[0xff; 9], &[])
+            || !global_field(&[0xfc, 0, 0xfd, 0xfd, 0, 7], &[0, 1])
+        {
+            return 2;
+        }
+        0
+    }
+
+    fn input_field(key: &[u8], value: &[u8]) -> bool {
+        let mut pairs = Vec::new();
+        pairs.push(field(&[2], &[2, 0, 0, 0]));
+        pairs.push(field(&[4], &[1]));
+        pairs.push(field(&[5], &[0]));
+        pairs.push(field(&[6], &[0xff]));
+        pairs.push(field(&[0xfb], &[2, 0, 0, 0]));
+        let global = Map { pairs };
+        let mut pairs = Vec::new();
+        pairs.push(field(&[0x0e], &[0; 32]));
+        pairs.push(field(&[0x0f], &[0; 4]));
+        pairs.push(field(key, value));
+        let mut inputs = Vec::new();
+        inputs.push(Map { pairs });
+        let psbt = Psbt { global, inputs, outputs: Vec::new() };
+        psbt.encode().is_some()
+    }
+
+    #[test]
+    fn bip370_locktime_boundaries() -> u8 {
+        if !input_field(&[0x11], &[0x00, 0x65, 0xcd, 0x1d])
+            || input_field(&[0x11], &[0xff, 0x64, 0xcd, 0x1d])
+            || !input_field(&[0x12], &[0xff, 0x64, 0xcd, 0x1d])
+            || input_field(&[0x12], &[0x00, 0x65, 0xcd, 0x1d])
+            || input_field(&[0x12], &[0; 4]) || input_field(&[0x12, 0], &[1, 0, 0, 0])
+        {
+            return 1;
+        }
+        0
+    }
+
+    #[test]
+    fn nested_lengths() -> u8 {
+        if !input_field(&[8], &[2, 0, 1, 0xaa]) || input_field(&[8], &[1, 0, 0])
+            || input_field(&[8], &[1, 2, 0]) || input_field(&[8], &[1, 0xfd, 0, 0])
+            || !input_field(&[1], &[0; 9]) || input_field(&[1], &[0; 10])
+            || input_field(&[3], &[0; 3]) || input_field(&[6; 34], &[0; 4])
+        {
+            return 1;
+        }
+        0
+    }
+}

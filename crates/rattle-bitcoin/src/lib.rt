@@ -32,8 +32,7 @@ mod transaction;
 mod wire;
 
 use digest::parent;
-use wire::{read_count, read_var_bytes, write_var_bytes};
-pub use wire::weight_and_vsize;
+pub use wire::{read_compact_size, read_count, read_var_bytes, weight_and_vsize, write_var_bytes};
 pub use address::{Address, Network, decode_address, encode_address};
 pub use amount::Amount;
 pub use base58::{decode_base58check, encode_base58check};

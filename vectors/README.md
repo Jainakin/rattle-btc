@@ -622,3 +622,56 @@ scriptSig `0101`, final sequence, zero-value outputs and lock time zero.
 The coinbase input uses index `ffffffff`. The witness tree replaces its
 leaf with 32 zero bytes. Reserved values repeat `00` or `42` 32 times.
 The tests vary the input index, output scripts and witness stack explicitly.
+
+## PSBT maps and versions
+
+[bips.csv](psbt/bips.csv) preserves all 95 Base64 strings in the
+[BIP174][psbt174] and [BIP370][psbt370] test sections at bitcoin/bips
+commit `3410119719cea7e2f5703393719aa7e907b9da4c`. Both BIPs use
+[BSD-2-Clause](BIP-NOTICES). The first two columns identify the BIP
+and the source line of each string. Python checked each string against
+the preceding hex bytes.
+
+The 44 `invalid` rows must fail. For accepted rows, a separate Python
+reader took the input and output counts from the v0 unsigned transaction
+or the v2 global fields. It checked that all maps consumed the file.
+The 24 `valid` rows and 27 examples for other roles must round-trip
+byte for byte. The four `signer` rows fail later spend checks.
+The 13 `workflow` rows cover intermediate and final PSBTs. The ten
+`locktime` rows include one that has no common lock time. These tests
+only check parsing and serialization.
+
+[The Rust tests](../differential/tests/psbt.rs) use rust-bitcoin's
+[CompactSize codecs][psbt-compact] as a numeric oracle only. The Rust
+test reads the map framing independently.
+[BIP174][psbt-keys] defines key types and proprietary subtypes as
+minimally encoded integers. Both versions test `33554432`, `33554433`
+and `u64::MAX` in every map scope. The 33,554,432-byte length limit
+applies to byte lengths of keys, values and proprietary identifier strings. Other cases change map counts,
+duplicate full keys, truncate fields or alter [Base64 padding][psbt-base64].
+The [input preimage tests][psbt-preimage] reuse the first row for each
+of the four hash functions in [digests.csv](hashes/digests.csv).
+
+[psbt174]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0174.mediawiki#L614-L858
+[psbt370]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0370.mediawiki#L302-L507
+[psbt-compact]: https://github.com/rust-bitcoin/rust-bitcoin/blob/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/consensus_encoding/src/compact_size.rs
+[psbt-keys]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0174.mediawiki#L361-L379
+[psbt-base64]: https://www.rfc-editor.org/rfc/rfc4648.html#section-3
+[psbt-preimage]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0174.mediawiki#L241-L279
+
+## Base64
+
+[BIP174](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0174.mediawiki#encoding)
+uses [RFC 4648 §4](https://www.rfc-editor.org/rfc/rfc4648.html#section-4) for PSBT text.
+The codec requires standard padding, zero unused bits and no whitespace.
+The [Bitcoin Core file size limit](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/psbt.h#L94)
+of 100,000,000 bytes needs at most 133,333,336 Base64 characters.
+
+The tests in `crates/rattle-psbt/src/base64.rt` use the seven Base64 pairs in
+[RFC 4648 §10](https://www.rfc-editor.org/rfc/rfc4648.html#section-10), October 2006.
+[Section 15](https://www.rfc-editor.org/rfc/rfc4648.html#section-15) gives the copying terms.
+The binary examples cover the two punctuation symbols and the BIP174 magic bytes.
+Python's standard `base64.b64encode` supplied the expected strings for those examples.
+
+The AnTT contracts specify the exact encoding, the input limits and the relationship
+between the two lengths. Decoder rejection and round trips are tested.

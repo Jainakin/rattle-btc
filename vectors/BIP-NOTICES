@@ -1,8 +1,10 @@
-BIP32, BIP173 and BIP350 vectors (BSD-2-Clause)
+BIP32, BIP173, BIP174, BIP350 and BIP370 vectors (BSD-2-Clause)
 
 Copyright (c) 2012 Pieter Wuille (BIP32)
 Copyright (c) 2017 Pieter Wuille and Greg Maxwell (BIP173)
+Copyright (c) 2017 Ava Chow (BIP174)
 Copyright (c) 2020 Pieter Wuille (BIP350)
+Copyright (c) 2021 Ava Chow (BIP370)
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are met:

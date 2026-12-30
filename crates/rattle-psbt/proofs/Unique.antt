@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Unique {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total, total_on
+use Rattle.rattle_psbt.crate.needs {𝓁} as needs
+from Rattle.rattle_psbt.specs.Unique use mark, members
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from RattleOwnership.References use RefValue
+from std.List use List
+from std.Path use ◌≡◌
+
+pub unique-remember-returns : needs.unique-remember-returns-goal
+unique-remember-returns it =
+    let change = it.insert.ensures.value.1 in
+    let order = total_on (λ (key : RefValue (List ℕ)). key.now) text_total in
+    let updated : (query : List ℕ) → members it.args.seen.new query
+        ≡ mark (members it.args.seen.old) it.args.key.now query = λ query.
+      let found = lookup-inserted order it.args.key tt (record { now = query })
+          it.args.seen.old (change.0).0.ascends in
+      grind_qf (change.1, found) in
+    (it.insert.ensures.value.0, λ i query. updated query i)

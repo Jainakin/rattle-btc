@@ -1,0 +1,64 @@
+use crate::Pair;
+use std::collections::BTreeSet;
+
+ghost { use Rattle.rattle_psbt.specs.Unique as keys };
+
+// The set borrows full keys for the duration of one map check.
+pub(crate) fn unique(pairs: &[Pair]) -> bool
+    ensures { result ≡ keys.unique pairs.now }
+{
+    let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
+    for pair in pairs {
+        if !remember(&mut seen, pair.key.as_slice()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn remember<'a>(seen: &mut BTreeSet<&'a [u8]>, key: &'a [u8]) -> bool
+    ensures {
+        (result ≡ not (keys.members seen.old key.now))
+        × (keys.members seen.new ≡ keys.mark (keys.members seen.old) key.now)
+    }
+{
+    seen.insert(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique;
+    use crate::Pair;
+
+    fn pair(key: &[u8], value: u8) -> Pair {
+        Pair { key: key.to_vec(), value: [value].to_vec() }
+    }
+
+    #[test]
+    fn compares_the_entire_key_within_one_map() -> u8 {
+        let mut pairs = Vec::new();
+        if !unique(pairs.as_slice()) {
+            return 1;
+        }
+        pairs.push(pair(&[0xfa, 1], 2));
+        pairs.push(pair(&[0xfa, 1, 0], 2));
+        pairs.push(pair(&[0xfa, 0], 2));
+        pairs.push(pair(&[0xf9, 1], 2));
+        pairs.push(pair(&[0xff, 0, 0, 0, 0, 0, 0, 0, 1], 2));
+        pairs.push(pair(&[0xff, 0, 0, 0, 0, 0, 0, 0, 2], 2));
+        if !unique(pairs.as_slice()) {
+            return 2;
+        }
+        pairs.push(pair(&[0xfa, 1], 3));
+        if unique(pairs.as_slice()) {
+            return 3;
+        }
+        0
+    }
+
+    #[test]
+    fn rejects_identical_pairs() -> u8 {
+        let pairs = [pair(&[0xfa], 0), pair(&[0xfa], 0)];
+        if unique(&pairs) { 1 } else { 0 }
+    }
+}

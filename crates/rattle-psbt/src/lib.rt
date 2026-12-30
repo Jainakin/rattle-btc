@@ -1,1 +1,33 @@
 #![total]
+
+mod base64;
+mod fields;
+mod unique;
+mod wire;
+
+pub use base64::{decode_base64, encode_base64};
+
+/// The full key includes the CompactSize type and any key data.
+#[derive(Drop)]
+pub struct Pair {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+}
+
+/// Pairs retain their wire order, including unknown and proprietary entries.
+#[derive(Drop)]
+pub struct Map {
+    pub pairs: Vec<Pair>,
+}
+
+/// The global map owns the version and transaction layout. Encoding validates
+/// those fields against the input and output maps after any edits.
+#[derive(Drop)]
+pub struct Psbt {
+    pub global: Map,
+    pub inputs: Vec<Map>,
+    pub outputs: Vec<Map>,
+}
+
+#[cfg(test)]
+mod tests;

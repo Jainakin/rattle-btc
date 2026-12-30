@@ -1,0 +1,19 @@
+from Prim.Native.Nat use ℕ
+from Rattle.rattle_bitcoin.specs.Transaction use TxIn
+from Rattle.rattle_psbt.types use Pair
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub unsigned : List TxIn → Bool
+unsigned [] = true
+unsigned (x ∷ xs) = eqb (length x.script_sig) 0 && eqb (length x.witness) 0 && unsigned xs
+
+abbrev pub singleton : ℕ → List ℕ → Bool
+singleton _ [] = false
+singleton tag (x ∷ xs) = eqb tag x && eqb (length xs) 0
+
+abbrev pub present : ℕ → List Pair → Bool
+present _ [] = false
+present tag (p ∷ ps) = singleton tag p.key || present tag ps
