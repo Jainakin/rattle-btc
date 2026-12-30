@@ -22,5 +22,5 @@ selection-gather = record {
 
 abbrev pub bnb-search : given.bnb-search-given
 bnb-search = record {
-    loop-visited = λ now. now.visited-iterator.end ≤ now.visited-iterator-initial.end;
+    loop-visited = λ now. now.visited-end ≤ now.params.max_nodes;
 }
