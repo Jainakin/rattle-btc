@@ -25,15 +25,16 @@ and [Trezor notice](vectors/hd/TREZOR-LICENSE).
 
 Each library target sets its own visibility because
 [Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
-BDK is the only outside package that can import Coinselect, Miniscript
-and Chain. Both BDK and [`//differential/psbt`](differential/psbt/BUILD.bazel)
-import `rattle_psbt` directly. BDK itself is private. The generated public
-source file groups do not provide library targets.
+Only BDK can import Miniscript and Chain from another package. BDK and
+[`//differential/psbt`](differential/psbt/BUILD.bazel) import `rattle_psbt`
+directly. BDK and [`//differential/fees`](differential/fees/BUILD.bazel)
+import `rattle_coinselect` directly. BDK itself is private. The generated
+public source file groups do not provide library targets.
 
 All six crates use the same pinned Rattle standard library because the
-Bitcoin API exposes its types. Every differential binary imports Bitcoin
-directly and exchanges bytes with Rust over pipes. Rust and Core run as
-separate processes outside the proofs.
+Bitcoin API exposes its types. The differential binaries exchange bytes
+with Rust over pipes. Rust and Core run as separate processes outside
+the proofs.
 
 ## Pinned toolchain
 
@@ -280,6 +281,28 @@ methods require funding data for each input and the full previous
 transaction for legacy spends. Check chain state, fees, destinations
 and local relay policy separately. See [M2.T04](tasks/M2.T04.md) for
 the proof boundaries and interoperability tests.
+
+## Fees and weights
+
+[`FeeRate`](crates/rattle-coinselect/src/fees.rt) stores whole satoshis per
+1,000 virtual bytes. Use `from_sat_per_vb` for a whole sat/vB rate or
+`from_sat_per_kvb` for finer increments. For example, at 2 sat/vB a
+230 WU weight rounds to 58 vB. `fee` charges 116 sat. `fee_wu` prices the
+same weight as a marginal cost of 115 sat. Both return `None` for a fee
+outside Bitcoin's money range.
+
+Start with [`TxWeight::empty()`](crates/rattle-coinselect/src/estimate.rt).
+Add each input with `with_input` and each output script length with
+`with_output`. Call `weight()` on the resulting estimate before computing
+the transaction fee. Supply actual scriptSig and serialized witness sizes
+or use the documented signing assumptions on `InputWeight`. The estimator
+accounts for both count prefixes and mixed legacy and witness inputs.
+
+[`dust_threshold`](crates/rattle-coinselect/src/policy.rt) takes a separate
+relay rate. An output exactly at the threshold clears the dust check.
+`change_cost` adds the cost of creating one output at the current rate
+and spending it later at a supplied long-term rate. See [M3.T01](tasks/M3.T01.md)
+for the rounding rules, proof scope and independent comparisons.
 
 ## Proof limits
 

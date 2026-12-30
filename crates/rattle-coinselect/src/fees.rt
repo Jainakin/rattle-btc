@@ -41,7 +41,7 @@ impl Weight {
         ensures ceiling { result ≡ fees.vsize self }
         ensures covers { (self ≤ 4 * result) × (4 * result ≤ self + 3) }
     {
-        self.wu / 4
+        ((self.wu as u128 + 3) / 4) as u64
     }
 }
 

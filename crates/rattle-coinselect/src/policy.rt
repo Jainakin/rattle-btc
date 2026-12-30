@@ -13,7 +13,9 @@ fn witness_program(script: &[u8]) -> bool
 {
     if script.len() < 4 || script.len() > 42 { return false; }
     let op = script[0];
-    (op == 0 || (op >= 0x51 && op <= 0x60)) && script[1] as usize + 2 == script.len()
+    let size = script[1];
+    if op != 0 && (op < 0x51 || op > 0x60) { return false; }
+    (size as usize) + 2 == script.len()
 }
 
 /// Core 32.2 GetDustThreshold. The caller selects the relay rate, normally
