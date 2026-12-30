@@ -1,6 +1,10 @@
-use crate::{Form, Kind};
+//! Validate the plan against the source before committing to a script.
+//! The planner supplies constructor choices only, never keys, hashes or k.
+use crate::{Adapt, Form, Item, Kind};
 
 ghost { use Rattle.rattle_miniscript.specs.Semantics as semantics };
+
+ghost { use Rattle.rattle_miniscript.specs.Assembly as asm };
 
 fn origin(form: Form) -> Kind
     ensures { result ≡ semantics.origin form }
@@ -16,7 +20,7 @@ fn origin(form: Form) -> Kind
         Form::Hash160 => Kind::Hash160,
         Form::One => Kind::Trivial,
         Form::Zero => Kind::Unsatisfiable,
-        Form::AndV(_) => Kind::Or,
+        Form::AndV(_) => Kind::And,
         Form::OrD(_, _) => Kind::Or,
         Form::OrB(_) => Kind::Or,
         Form::OrI(_) => Kind::Or,
@@ -27,4 +31,214 @@ fn origin(form: Form) -> Kind
         Form::AddKey => Kind::Next,
         Form::End => Kind::End,
     }
+}
+fn same(x: Kind, y: Kind) -> bool
+    ensures { result ≡ true → x ≡ y }
+{
+    match x {
+        Kind::Key => matches!(y, Kind::Key),
+        Kind::After => matches!(y, Kind::After),
+        Kind::Older => matches!(y, Kind::Older),
+        Kind::Sha256 => matches!(y, Kind::Sha256),
+        Kind::Hash256 => matches!(y, Kind::Hash256),
+        Kind::Ripemd160 => matches!(y, Kind::Ripemd160),
+        Kind::Hash160 => matches!(y, Kind::Hash160),
+        Kind::Trivial => matches!(y, Kind::Trivial),
+        Kind::Unsatisfiable => matches!(y, Kind::Unsatisfiable),
+        Kind::And => matches!(y, Kind::And),
+        Kind::Or => matches!(y, Kind::Or),
+        Kind::First => matches!(y, Kind::First),
+        Kind::Next => matches!(y, Kind::Next),
+        Kind::End => matches!(y, Kind::End),
+    }
+}
+
+fn arity(form: Form) -> usize
+    ensures { result ≡ asm.arity form }
+{
+    match form {
+        Form::AndV(_) => 2,
+        Form::OrD(_, _) => 2,
+        Form::OrB(_) => 2,
+        Form::OrI(_) => 2,
+        Form::First(_) => 1,
+        Form::Next(_, _) => 2,
+        Form::Multi => 1,
+        Form::MultiA => 1,
+        Form::AddKey => 2,
+        Form::End => 1,
+        _ => 0,
+    }
+}
+
+fn letters(a: Adapt) -> &'static [u8]
+    ensures { result.now ≡ asm.letters a }
+{
+    match a {
+        Adapt::Plain => b"",
+        Adapt::L => b"l",
+        Adapt::NL => b"nl",
+        Adapt::J => b"j",
+        Adapt::NJ => b"nj",
+        Adapt::LTV => b"ltv",
+    }
+}
+
+fn wrap(a: Adapt, body: &[u8]) -> Vec<u8>
+    ensures { result ≡ asm.wrap a body.now }
+{
+    if let Adapt::Plain = a { return body.to_vec(); }
+    let mut text = letters(a).to_vec();
+    text.push(b':');
+    text.extend_from_bytes(body);
+    text
+}
+
+fn call(name: &[u8], x: &[u8]) -> Vec<u8>
+    ensures { result ≡ asm.call name.now x.now }
+{
+    let mut text = name.to_vec();
+    text.extend_from_bytes(x);
+    text.push(b')');
+    text
+}
+
+fn atom(form: Form, bytes: &[u8]) -> Vec<u8>
+    ensures { result ≡ asm.atom form bytes.now }
+{
+    match form {
+        Form::Pk => call(b"pk(", bytes),
+        Form::After => call(b"after(", bytes),
+        Form::Older => call(b"older(", bytes),
+        Form::Sha256 => call(b"sha256(", bytes),
+        Form::Hash256 => call(b"hash256(", bytes),
+        Form::Ripemd160 => call(b"ripemd160(", bytes),
+        Form::Hash160 => call(b"hash160(", bytes),
+        Form::Bare => bytes.to_vec(),
+        Form::One => Vec::from([b'1']),
+        Form::Zero => Vec::from([b'0']),
+        _ => Vec::new(),
+    }
+}
+
+fn start(name: &[u8], k: &[u8], child: &[u8]) -> Vec<u8>
+    ensures { result ≡ ((name.now ++ k.now) ++ [ 44 ]) ++ child.now }
+{
+    let mut out = name.to_vec();
+    out.extend_from_bytes(k);
+    out.push(b',');
+    out.extend_from_bytes(child);
+    out
+}
+
+fn unary(form: Form, k: &[u8], mut x: Vec<u8>) -> Vec<u8>
+    ensures { result ≡ asm.unary form k.now x }
+{
+    match form {
+        Form::First(a) => start(b"thresh(", k, wrap(a, x.as_slice()).as_slice()),
+        Form::Multi => start(b"multi(", k, x.as_slice()),
+        Form::MultiA => start(b"multi_a(", k, x.as_slice()),
+        Form::End => {
+            x.push(b')');
+            x
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn pair(name: &[u8], x: &[u8], y: &[u8]) -> Vec<u8>
+    ensures { result ≡ asm.pair name.now x.now y.now }
+{
+    let mut out = start(name, x, y);
+    out.push(b')');
+    out
+}
+
+fn ordered<'a>(flip: bool, x: &'a [u8], y: &'a [u8]) -> (&'a [u8], &'a [u8])
+    ensures {
+        (result.0.now ≡ cond flip y.now x.now)
+        × (result.1.now ≡ cond flip x.now y.now)
+    }
+{
+    if flip { (y, x) } else { (x, y) }
+}
+
+fn binary(form: Form, mut x: Vec<u8>, y: &[u8]) -> Vec<u8>
+    ensures { result ≡ asm.binary form x y.now }
+{
+    match form {
+        Form::AndV(flip) => {
+            let (left, right) = ordered(flip, x.as_slice(), y);
+            pair(b"and_v(v:", left, right)
+        }
+        Form::OrD(flip, a) => {
+            let (left, right) = ordered(flip, x.as_slice(), y);
+            pair(b"or_d(", wrap(a, left).as_slice(), right)
+        }
+        Form::OrB(flip) => {
+            let (left, right) = ordered(flip, x.as_slice(), y);
+            let mut wrapped = b"s:".to_vec();
+            wrapped.extend_from_bytes(right);
+            pair(b"or_b(", left, wrapped.as_slice())
+        }
+        Form::OrI(flip) => {
+            let (left, right) = ordered(flip, x.as_slice(), y);
+            pair(b"or_i(", left, right)
+        }
+        Form::Next(a, swap) => {
+            x.push(b',');
+            x.push(if swap { b's' } else { b'a' });
+            x.extend_from_bytes(letters(a));
+            x.push(b':');
+            x.extend_from_bytes(y);
+            x
+        }
+        Form::AddKey => {
+            x.push(b',');
+            x.extend_from_bytes(y);
+            x
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn apply(form: Form, bytes: &[u8], stack: &mut Vec<Vec<u8>>) -> Option<()>
+    ensures {
+        elim result [
+          | Some _ ↦ asm.step form bytes.now stack.old ≡ Some stack.new
+          | None ↦ asm.step form bytes.now stack.old ≡ None
+        ]
+    }
+{
+    let value = match arity(form) {
+        0 => atom(form, bytes),
+        1 => unary(form, bytes, stack.pop()?),
+        _ => {
+            let last = stack.pop()?;
+            binary(form, stack.pop()?, last.as_slice())
+        }
+    };
+    stack.push(value);
+    Some(())
+}
+
+pub(crate) fn build(items: &[Item], plan: &[Form]) -> Option<Vec<u8>>
+    ensures accepted {
+        elim result [
+          | Some text ↦ semantics.Linked items.now plan.now
+              × (asm.render items.now plan.now [] ≡ Some text)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut stack = Vec::new();
+    let mut rest = plan;
+    for item in items {
+        let (form, tail) = rest.split_first()?;
+        if !same(origin(*form), item.kind) { return None; }
+        apply(*form, item.text.as_slice(), &mut stack)?;
+        rest = tail;
+    }
+    if !rest.is_empty() || stack.len() != 1 { return None; }
+    stack.pop()
 }

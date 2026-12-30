@@ -3,6 +3,7 @@
 mod assemble;
 mod budget;
 mod literal;
+mod planner;
 mod policy;
 mod policy_parse;
 mod rules;
@@ -194,7 +195,11 @@ impl Compilation {
             ]
         }
     {
-        None
+        if self.script.ctx != Context::SegwitV0 || self.arguments > 100
+            || self.script_size > 3600 { return None; }
+        let prefix = if self.script_size < 253 { 1 } else { 3 };
+        let weight = 1 + 74 * self.arguments + prefix + self.script_size;
+        Some((self.arguments + 1, weight))
     }
 
     /// Serialized Bitcoin Script bytes, excluding the CompactSize prefix.

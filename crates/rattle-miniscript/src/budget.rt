@@ -28,7 +28,7 @@ pub(crate) fn fits(ctx: Context, size: usize, ops: usize, stack: usize, sig_byte
             let prefix = if size < 76 { 1 } else if size < 256 { 2 } else { 3 };
             ops <= 201 && stack <= 1000 && sig_bytes <= 1650 - size - prefix
         }
-        Context::SegwitV0 => size <= 3600 && ops <= 201 && stack < 100,
+        Context::SegwitV0 => size <= 3600 && ops <= 201 && stack <= 100,
         // Core MaxScriptSize reserves 378 WU for the tx body, 70135 for
         // arguments and control block, and 5 for the script length.
         Context::Tap => size <= 329_482 && stack <= 1000,

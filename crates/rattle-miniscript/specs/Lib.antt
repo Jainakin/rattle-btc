@@ -2,3 +2,4 @@ pub mod Rules
 pub mod Program
 pub mod Semantics
 pub mod Budget
+pub mod Assembly

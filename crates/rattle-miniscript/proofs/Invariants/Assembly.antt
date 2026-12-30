@@ -1,0 +1,15 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Assembly {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_miniscript.crate.given {𝓁} as given
+from Rattle.rattle_miniscript.specs.Assembly use render
+from Rattle.rattle_miniscript.specs.Semantics use Linked
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub assemble-build : given.assemble-build-given
+assemble-build = record {
+    loop-item = λ now.
+        (Linked now.item-iterator now.rest.now → Linked now.items.now now.plan.now)
+        × (render now.item-iterator now.rest.now now.stack ≡ render now.items.now now.plan.now []);
+}

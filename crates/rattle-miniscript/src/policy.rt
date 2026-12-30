@@ -1,6 +1,7 @@
-use crate::{Compilation, Context, Policy, policy_parse};
+use crate::{Base, Compilation, Context, Policy, assemble, parse, planner, policy_parse};
 
 ghost { use Rattle.rattle_miniscript.specs.Semantics as semantics };
+ghost { use Rattle.rattle_miniscript.specs.Assembly as assembly };
 
 impl Policy {
     /// Parse a concrete spending policy using resolved public keys.
@@ -18,7 +19,18 @@ impl Policy {
               | None ↦ ⊤
             ]
         }
+        ensures script {
+            elim result [
+              | Some out ↦ assembly.Emitted self.now.ctx self.now.items out
+              | None ↦ ⊤
+            ]
+        }
     {
-        None
+        let items = self.items.as_slice();
+        let (plan, script_size, arguments) = planner::choose(self.ctx, items)?;
+        let text = assemble::build(items, plan.as_slice())?;
+        let script = parse(self.ctx, text.as_slice())?;
+        if !matches!(script.ty().base, Base::B) { return None; }
+        Some(Compilation { script, script_size, plan, arguments })
     }
 }
