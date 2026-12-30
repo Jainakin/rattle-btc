@@ -208,7 +208,7 @@ pub(crate) fn same_wire(actual: &[u8], expected: &[u8]) -> bool
 
 // Shared with block decoding. Each outer decoder checks its entire
 // original byte string against the serialization contract exactly once.
-pub(crate) fn parse_prefix(bytes: &[u8]) -> Option<(Transaction, &[u8])>
+pub(crate) fn parse_prefix(bytes: &[u8], allow_witness: bool) -> Option<(Transaction, &[u8])>
     ensures progress {
         elim result [ Some pair ↦ 10 + length pair.1.now ≤ length bytes.now | None ↦ ⊤ ]
     }
@@ -217,7 +217,7 @@ pub(crate) fn parse_prefix(bytes: &[u8]) -> Option<(Transaction, &[u8])>
     let (prefix, tail) = body.split_first_chunk::<2>()?;
     let [marker, flag] = *prefix;
     // 00 00 is the legacy serialization of two empty vectors.
-    let extended = marker == 0 && flag != 0;
+    let extended = allow_witness && marker == 0 && flag != 0;
     if extended && flag != 1 {
         return None;
     }
@@ -254,14 +254,33 @@ impl Transaction {
             elim result [ Some tx ↦ wire.serialize tx true ≡ bytes.now | None ↦ ⊤ ]
         }
     {
+        Self::decode_mode(bytes, true)
+    }
+
+    /// Legacy framing for PSBTv0. The input count is never a witness marker.
+    pub fn decode_legacy(bytes: &[u8]) -> Option<Self>
+        ensures bounded { elim result [ Some _ ↦ length bytes.now ≤ 4000000 | None ↦ ⊤ ] }
+        ensures round_trip {
+            elim result [ Some tx ↦ wire.serialize tx false ≡ bytes.now | None ↦ ⊤ ]
+        }
+    {
+        Self::decode_mode(bytes, false)
+    }
+
+    fn decode_mode(bytes: &[u8], allow_witness: bool) -> Option<Self>
+        ensures bounded { elim result [ Some _ ↦ length bytes.now ≤ 4000000 | None ↦ ⊤ ] }
+        ensures round_trip {
+            elim result [ Some tx ↦ wire.serialize tx allow_witness ≡ bytes.now | None ↦ ⊤ ]
+        }
+    {
         if bytes.len() > MAX_BYTES {
             return None;
         }
-        let (tx, tail) = parse_prefix(bytes)?;
+        let (tx, tail) = parse_prefix(bytes, allow_witness)?;
         if !tail.is_empty() {
             return None;
         }
-        let encoded = tx.encode(true)?;
+        let encoded = tx.encode(allow_witness)?;
         if !same_wire(encoded.as_slice(), bytes) {
             return None;
         }
@@ -276,7 +295,7 @@ impl Transaction {
         }
         ensures bounded { elim result [ Some b ↦ length b ≤ 4000000 | None ↦ ⊤ ] }
     {
-        if self.inputs.is_empty() && !self.outputs.is_empty() {
+        if with_witness && self.inputs.is_empty() && !self.outputs.is_empty() {
             return None;
         }
         let extended = with_witness && has_witness(self.inputs.as_slice());
@@ -346,6 +365,19 @@ impl Transaction {
 mod tests {
     use super::{Transaction, TxIn, TxOut};
     use crate::{AbsoluteLockTime, Amount, OutPoint, Sequence, Txid, Version};
+
+    #[test]
+    fn legacy_zero_inputs_before_one_output() -> u8 {
+        // In a PSBTv0 unsigned transaction, 00 01 denotes the two counts.
+        let bytes = [2, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let Some(tx) = Transaction::decode_legacy(&bytes) else { return 1; };
+        if !tx.inputs.is_empty() || tx.outputs.len() != 1 || Transaction::decode(&bytes).is_some() {
+            return 2;
+        }
+        let Some(encoded) = tx.encode(false) else { return 3; };
+        if encoded.as_slice() != &bytes || tx.encode(true).is_some() { return 4; }
+        0
+    }
 
     #[test]
     fn empty_stack_and_empty_item_are_distinct() -> u8 {

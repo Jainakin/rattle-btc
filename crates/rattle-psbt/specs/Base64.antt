@@ -1,0 +1,33 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.core.specs.Sequences.Slice.Nested use rows
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use cond
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+
+-- RFC 4648 §4, table 1.
+abbrev pub symbol : ℕ → ℕ
+symbol n = cond (ltb n 26) (65 + n)
+    (cond (ltb n 52) (97 + (n - 26))
+      (cond (ltb n 62) (48 + (n - 52)) (cond (eqb n 62) 43 47)))
+
+abbrev pub quartet : List ℕ → List ℕ
+quartet bytes =
+    let n = length bytes in
+    let a = get_or bytes 0 0 in
+    let b = cond (leb 2 n) (get_or bytes 1 0) 0 in
+    let c = cond (eqb n 3) (get_or bytes 2 0) 0 in
+    [ symbol (a / 4), symbol (a % 4 * 16 + b / 16),
+      cond (leb 2 n) (symbol (b % 16 * 4 + c / 64)) 61,
+      cond (eqb n 3) (symbol (c % 64)) 61 ]
+
+abbrev pub append_group : List ℕ → List ℕ → List ℕ
+append_group out bytes = out ++ quartet bytes
+
+abbrev pub encode : List ℕ → List ℕ
+encode bytes =
+    let count = length bytes / 3 in
+    let groups = rows 3 count (take (count * 3) bytes) in
+    let prefix = foldl append_group [] groups in
+    let tail = drop (count * 3) bytes in
+    cond (eqb (length tail) 0) prefix (append_group prefix tail)

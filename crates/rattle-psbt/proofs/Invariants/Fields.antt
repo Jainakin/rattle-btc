@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Fields {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Fields use present, unsigned
+from std.Path use ◌≡◌
+
+abbrev pub fields-unsigned : given.fields-unsigned-given
+fields-unsigned = record {
+    loop-input = λ now. unsigned now.input-iterator ≡ unsigned now.inputs.now;
+}
+
+abbrev pub fields-present : given.fields-present-given
+fields-present = record {
+    loop-pair = λ now. present now.tag now.pair-iterator ≡ present now.tag now.pairs.now;
+}

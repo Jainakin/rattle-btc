@@ -64,9 +64,9 @@ def run_node(port, check):
             "-printtoconsole=0", "-startupnotify=printf 1",
         ]
 
-        def rpc(*args):
+        def rpc(*args, stderr=None):
             return subprocess.check_output(
-                ["bitcoin-cli", *common, "-rpcconnect=127.0.0.1", *args], timeout=40
+                ["bitcoin-cli", *common, "-rpcconnect=127.0.0.1", *args], timeout=40, stderr=stderr
             )
 
         node = subprocess.Popen(server, stdout=subprocess.PIPE)

@@ -1,0 +1,54 @@
+use super::{Map, Pair, Psbt};
+
+// Version zero, empty input/output lists. The proprietary key has an empty
+// identifier and subtype 7. The following unknown type has two distinct keys.
+fn sample() -> Vec<u8> {
+    Vec::from([
+        0x70, 0x73, 0x62, 0x74, 0xff,
+        3, 0xfc, 0, 7, 2, 3, 4,
+        2, 0x70, 1, 1, 5,
+        1, 0, 10, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        2, 0x70, 2, 0, 0,
+    ])
+}
+
+#[test]
+fn full_keys_and_empty_values_survive() -> u8 {
+    let raw = sample();
+    let Some(psbt) = Psbt::decode(raw.as_slice()) else { return 1; };
+    if psbt.version() != Some(0) || !psbt.inputs.is_empty() || !psbt.outputs.is_empty() {
+        return 2;
+    }
+    let pairs = psbt.global.pairs.as_slice();
+    if pairs.len() != 4 || pairs[0].key.as_slice() != &[0xfc, 0, 7]
+        || pairs[0].value.as_slice() != &[3, 4] || pairs[1].value.as_slice() != &[5]
+        || pairs[3].key.as_slice() != &[0x70, 2] || !pairs[3].value.is_empty()
+    {
+        return 3;
+    }
+    let Some(encoded) = psbt.encode() else { return 4; };
+    if encoded != raw { return 5; }
+    0
+}
+
+#[test]
+fn reject_duplicate_on_read_and_write() -> u8 {
+    let mut raw = sample();
+    let Some(mut psbt) = Psbt::decode(raw.as_slice()) else { return 1; };
+    psbt.global.pairs.push(Pair { key: Vec::from([0x70, 1]), value: Vec::new() });
+    if psbt.encode().is_some() {
+        return 2;
+    }
+    let Some(byte) = raw.as_mut_slice().get_mut(32) else { return 3; };
+    *byte = 1;
+    if Psbt::decode(raw.as_slice()).is_some() { return 4; }
+    0
+}
+
+#[test]
+fn check_map_counts_before_writing() -> u8 {
+    let Some(mut psbt) = Psbt::decode(sample().as_slice()) else { return 1; };
+    psbt.outputs.push(Map { pairs: Vec::new() });
+    if psbt.encode().is_some() { return 2; }
+    0
+}

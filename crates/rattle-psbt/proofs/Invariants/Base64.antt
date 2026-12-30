@@ -1,0 +1,22 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Base64 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Base64 use append_group
+from native.List use length
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub base64-encode_groups : given.base64-encode_groups-given
+base64-encode_groups = record {
+    loop-group = λ now.
+        (length now.out + 4 * length now.group-iterator ≡ length now.args.out + 4 * length now.groups.now)
+        × (foldl append_group now.out now.group-iterator ≡ foldl append_group now.args.out now.groups.now);
+}
+
+abbrev pub base64-decode_groups : given.base64-decode_groups-given
+base64-decode_groups = record {
+    loop-group = λ now.
+        length now.out + 3 * length now.group-iterator ≡ length now.args.out + 3 * length now.groups.now;
+}

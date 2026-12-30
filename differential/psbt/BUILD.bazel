@@ -1,0 +1,10 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "psbt",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//crates/rattle-psbt:rattle_psbt",
+        "@rattle//library/std",
+    ],
+)

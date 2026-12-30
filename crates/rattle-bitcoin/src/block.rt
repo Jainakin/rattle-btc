@@ -29,7 +29,7 @@ fn read_transactions(bytes: &[u8], count: usize) -> Option<Vec<Transaction>>
     let mut txs = Vec::new();
     let mut rest = bytes;
     for _step in 0..count {
-        let (tx, tail) = parse_prefix(rest)?;
+        let (tx, tail) = parse_prefix(rest, true)?;
         txs.push(tx);
         rest = tail;
     }

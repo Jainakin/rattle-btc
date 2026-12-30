@@ -1,0 +1,46 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_cmp, text_eq
+from Rattle.rattle_psbt.types use Pair
+from Rattle.std.specs.Collections.BTree use BTreeMap, has
+from RattleOwnership.References use RefValue
+from std.Bool use Bool, cond, false, true
+from std.HLevel use ⊥_prop
+from std.List use List, Mem, Nodup, Nodup-cons, Nodup-nil, [], eq-or-mem_of_mem-cons, map, not-mem-nil, ◌∷◌
+use std.Logic.Or
+from std.Path use refl, ◌≡◌
+
+-- Membership depends only on the complete key bytes, including the type.
+abbrev pub Seen : Type 0
+Seen = List ℕ → Bool
+
+abbrev pub mark : Seen → List ℕ → Seen
+mark seen key = λ query. cond (text_eq query key) true (seen query)
+
+abbrev pub check : List Pair → Seen → Bool
+check [] _ = true
+check (pair ∷ rest) seen = cond (seen pair.key) false (check rest (mark seen pair.key))
+
+abbrev pub unique : List Pair → Bool
+unique pairs = check pairs (λ _. false)
+
+abbrev pub members : BTreeMap (RefValue (List ℕ)) (Unit {0}) → Seen
+members set = λ query. has (λ (key : RefValue (List ℕ)). text_cmp query key.now) set
+
+abbrev pub keys : List Pair → List (List ℕ)
+keys pairs = map (λ (pair : Pair). pair.key) pairs
+
+-- Every accepted suffix is internally distinct and disjoint from the prefix.
+checked : (pairs : List Pair) (seen : Seen) → check pairs seen ≡ true
+    → Nodup (keys pairs) × ((key : List ℕ) → seen key ≡ true → ¬ Mem key (keys pairs))
+checked [] _ _ = (Nodup-nil, λ _ _. not-mem-nil)
+checked (pair ∷ rest) seen ok =
+    let next = checked rest (mark seen pair.key) (grind_qf only ok) in
+    let marked : mark seen pair.key pair.key ≡ true =
+      grind_qf only ((text_eq-eq pair.key pair.key).1 refl) in
+    (Nodup-cons.1 (next.1 pair.key marked, next.0),
+      λ key had found. Or.elim ⊥_prop (eq-or-mem_of_mem-cons found)
+        (λ same. grind_qf only (ok, same, had)) (next.1 key (grind_qf only had)))
+
+pub distinct : (pairs : List Pair) → unique pairs ≡ true → Nodup (keys pairs)
+distinct pairs ok = (checked pairs (λ _. false) ok).0

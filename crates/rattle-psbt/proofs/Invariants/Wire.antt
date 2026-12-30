@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Wire {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Wire use append_map, append_pair, distinct_maps
+from native.List use length
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub wire-read_map : given.wire-read_map-given
+wire-read_map = record {
+    loop-rest = λ now. 3 * length now.pairs + length now.rest.now ≤ length now.args.bytes.now;
+    loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub wire-read_maps : given.wire-read_maps-given
+wire-read_maps = record {
+    loop-_step = λ now.
+        (length now.maps ≡ now._step) × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
+        × (length now.maps + length now.rest.now ≤ length now.args.bytes.now);
+}
+
+abbrev pub wire-valid_maps : given.wire-valid_maps-given
+wire-valid_maps = record {
+    loop-map = λ now. distinct_maps now.map-iterator ≡ distinct_maps now.maps.now;
+}
+
+abbrev pub wire-put_map : given.wire-put_map-given
+wire-put_map = record {
+    loop-pair = λ now. foldl append_pair now.out now.pair-iterator
+        ≡ foldl append_pair now.args.out now.args.map.now.pairs;
+}
+
+abbrev pub wire-put_maps : given.wire-put_maps-given
+wire-put_maps = record {
+    loop-map = λ now. foldl append_map now.out now.map-iterator
+        ≡ foldl append_map now.args.out now.maps.now;
+}

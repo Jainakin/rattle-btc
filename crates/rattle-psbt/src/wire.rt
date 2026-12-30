@@ -1,0 +1,189 @@
+//! Binary PSBT framing. Every map has its own key namespace.
+
+use crate::fields::{layout, valid_input, valid_output};
+use crate::unique::unique;
+use crate::{Map, Pair, Psbt};
+use rattle_bitcoin::{read_var_bytes, write_var_bytes};
+
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+ghost { from std.List use foldl };
+
+const MAGIC: [u8; 5] = [0x70, 0x73, 0x62, 0x74, 0xff];
+const MAX_BYTES: usize = 100_000_000;
+
+fn read_map(bytes: &[u8]) -> Option<(Map, &[u8])>
+    ensures progress {
+        elim result [
+          | Some pair ↦ 3 * length pair.0.pairs + length pair.1.now < length bytes.now
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut pairs = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let (key, tail) = read_var_bytes(rest)?;
+        if key.is_empty() {
+            return Some((Map { pairs }, tail));
+        }
+        let (value, tail) = read_var_bytes(tail)?;
+        pairs.push(Pair { key: key.to_vec(), value: value.to_vec() });
+        rest = tail;
+    }
+    None
+}
+
+fn read_maps(bytes: &[u8], count: usize, minimum: usize) -> Option<(Vec<Map>, &[u8])>
+    requires { 1 ≤ minimum }
+    ensures bounds {
+        elim result [
+          | Some pair ↦ (length pair.0 ≡ count) × (count + length pair.1.now ≤ length bytes.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    // Avoid reserving a vector based on an untrusted count.
+    if count > bytes.len() / minimum {
+        return None;
+    }
+    let mut maps = Vec::new();
+    let mut rest = bytes;
+    for _step in 0..count {
+        let (map, tail) = read_map(rest)?;
+        maps.push(map);
+        rest = tail;
+    }
+    Some((maps, rest))
+}
+
+fn valid_maps(maps: &[Map], version: u32, inputs: bool) -> bool
+    ensures unique_keys { result ≡ true → wire.distinct_maps maps.now ≡ true }
+{
+    for map in maps {
+        if !unique(map.pairs.as_slice()) {
+            return false;
+        }
+        if inputs {
+            if !valid_input(map, version) {
+                return false;
+            }
+        } else if !valid_output(map, version) {
+            return false;
+        }
+    }
+    true
+}
+
+fn put_map(mut out: Vec<u8>, map: &Map) -> Option<Vec<u8>>
+    ensures bytes { elim result [ Some b ↦ b ≡ wire.append_map out map.now | None ↦ ⊤ ] }
+{
+    for pair in map.pairs.as_slice() {
+        if !write_var_bytes(&mut out, pair.key.as_slice())
+            || !write_var_bytes(&mut out, pair.value.as_slice())
+            || out.len() >= MAX_BYTES
+        {
+            return None;
+        }
+    }
+    out.push(0);
+    Some(out)
+}
+
+fn put_maps(mut out: Vec<u8>, maps: &[Map]) -> Option<Vec<u8>>
+    ensures bytes { elim result [ Some b ↦ b ≡ foldl wire.append_map out maps.now | None ↦ ⊤ ] }
+{
+    for map in maps {
+        out = put_map(out, map)?;
+    }
+    Some(out)
+}
+
+fn same_wire(actual: &[u8], expected: &[u8]) -> bool
+    ensures { result ≡ true → actual.now ≡ expected.now }
+{
+    actual == expected
+}
+
+impl Psbt {
+    /// Read a complete binary v0 or v2 PSBT, retaining every pair in order.
+    pub fn decode(bytes: &[u8]) -> Option<Self>
+        ensures bounded {
+            elim result [
+              | Some p ↦ (6 + length p.inputs + length p.outputs ≤ length bytes.now)
+                × (length bytes.now ≤ 100000000)
+              | None ↦ ⊤
+            ]
+        }
+        ensures unique_keys { elim result [ Some p ↦ wire.distinct p ≡ true | None ↦ ⊤ ] }
+        ensures preserved { elim result [ Some p ↦ wire.serialize p ≡ bytes.now | None ↦ ⊤ ] }
+    {
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        let (magic, body) = bytes.split_first_chunk::<5>()?;
+        if *magic != MAGIC {
+            return None;
+        }
+        let (global, body) = read_map(body)?;
+        let (version, n, m) = layout(&global)?;
+        // v0 needs only a terminator. v2 also needs prevout (35 + 7)
+        // or amount and script (11 + 3), counting the two framed pairs.
+        let (inputs, tail) = read_maps(body, n, if version == 2 { 43 } else { 1 })?;
+        let (outputs, tail) = read_maps(tail, m, if version == 2 { 15 } else { 1 })?;
+        if !tail.is_empty() {
+            return None;
+        }
+        let psbt = Self { global, inputs, outputs };
+        if !same_wire(psbt.checked_bytes(version)?.as_slice(), bytes) {
+            return None;
+        }
+        Some(psbt)
+    }
+
+    /// Inspect the global map. A missing version in a v0 PSBT means zero.
+    pub fn version(&self) -> Option<u32>
+        ensures { elim result [ Some n ↦ (n ≡ 0) ⊎ (n ≡ 2) | None ↦ ⊤ ] }
+    {
+        Some(layout(&self.global)?.0)
+    }
+
+    /// Serialize a well-framed PSBT. This does not establish spendability.
+    pub fn encode(&self) -> Option<Vec<u8>>
+        ensures wire_bytes {
+            elim result [
+              | Some b ↦ (wire.distinct self.now ≡ true) × (b ≡ wire.serialize self.now)
+                × (length b ≤ 100000000)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let (version, n, m) = layout(&self.global)?;
+        if self.inputs.len() != n || self.outputs.len() != m {
+            return None;
+        }
+        self.checked_bytes(version)
+    }
+
+    fn checked_bytes(&self, version: u32) -> Option<Vec<u8>>
+        ensures exact {
+            elim result [
+              | Some b ↦ (wire.distinct self.now ≡ true) × (b ≡ wire.serialize self.now)
+                × (length b ≤ 100000000)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if !valid_maps(self.inputs.as_slice(), version, true)
+            || !valid_maps(self.outputs.as_slice(), version, false)
+        {
+            return None;
+        }
+        let out = put_map(MAGIC.to_vec(), &self.global)?;
+        let out = put_maps(out, self.inputs.as_slice())?;
+        let out = put_maps(out, self.outputs.as_slice())?;
+        if out.len() > MAX_BYTES {
+            return None;
+        }
+        Some(out)
+    }
+}

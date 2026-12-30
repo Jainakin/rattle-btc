@@ -1,0 +1,4 @@
+pub mod Unique
+pub mod Wire
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

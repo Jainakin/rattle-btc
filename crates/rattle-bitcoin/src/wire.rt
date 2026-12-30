@@ -20,11 +20,12 @@ pub fn weight_and_vsize(stripped: usize, total: usize) -> Option<(usize, usize)>
     Some((weight, (weight + 3) / 4))
 }
 
-pub(crate) fn read_count(bytes: &[u8]) -> Option<(usize, &[u8])>
+/// Read a numeric identifier. Length and count limits belong to read_count.
+pub fn read_compact_size(bytes: &[u8]) -> Option<(u64, &[u8])>
     ensures canonical {
         elim result [
           | None ↦ ⊤
-          | Some pair ↦ (pair.0 ≤ 33554432) × (length pair.1.now < length bytes.now)
+          | Some pair ↦ (pair.0 ≤ 18446744073709551615) × (length pair.1.now < length bytes.now)
               × (bytes.now ≡ specs.encode pair.0 ++ pair.1.now)
         ]
     }
@@ -38,13 +39,27 @@ pub(crate) fn read_count(bytes: &[u8]) -> Option<(usize, &[u8])>
     };
     let (prefix, rest) = bytes.split_at_checked(width)?;
     let count = decode_compact_size(prefix)?;
+    Some((count, rest))
+}
+
+/// Read a bounded length prefix. Check the remaining slice before allocating.
+pub fn read_count(bytes: &[u8]) -> Option<(usize, &[u8])>
+    ensures canonical {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ (pair.0 ≤ 33554432) × (length pair.1.now < length bytes.now)
+              × (bytes.now ≡ specs.encode pair.0 ++ pair.1.now)
+        ]
+    }
+{
+    let (count, rest) = read_compact_size(bytes)?;
     if count > 33_554_432 {
         return None;
     }
     Some((count as usize, rest))
 }
 
-pub(crate) fn read_var_bytes(bytes: &[u8]) -> Option<(&[u8], &[u8])>
+pub fn read_var_bytes(bytes: &[u8]) -> Option<(&[u8], &[u8])>
     ensures canonical {
         elim result [
           | None ↦ ⊤
@@ -58,7 +73,7 @@ pub(crate) fn read_var_bytes(bytes: &[u8]) -> Option<(&[u8], &[u8])>
     tail.split_at_checked(count)
 }
 
-pub(crate) fn write_var_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> bool
+pub fn write_var_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> bool
     ensures limit { result ≡ leb (length bytes.now) 33554432 }
     ensures appended {
         result ≡ true → (out.new ≡ (out.old ++ specs.encode (length bytes.now)) ++ bytes.now)
