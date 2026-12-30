@@ -1,0 +1,359 @@
+//! SHA-512 (FIPS 180-4), HMAC (RFC 2104) and the BIP39 use of PBKDF2 (RFC 8018).
+
+ghost { use Rattle.rattle_bitcoin.specs.Sha512 as twin };
+ghost { from std.List use foldl };
+
+const INITIAL: [u64; 8] = [
+    0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b, 0xa54ff53a5f1d36f1,
+    0x510e527fade682d1, 0x9b05688c2b3e6c1f, 0x1f83d9abfb41bd6b, 0x5be0cd19137e2179,
+];
+
+const K: [u64; 80] = [
+    0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+    0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+    0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+    0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+    0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+    0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+    0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+    0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+    0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+    0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+    0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+    0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+    0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+    0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+    0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+    0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+    0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+    0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+    0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+    0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817,
+];
+
+fn extend(w2: u64, w7: u64, w15: u64, w16: u64) -> u64
+    ensures { result ≡ twin.extend w2 w7 w15 w16 }
+{
+    let s1 = w2.rotate_right(19) ^ w2.rotate_right(61) ^ (w2 >> 6);
+    let s0 = w15.rotate_right(1) ^ w15.rotate_right(8) ^ (w15 >> 7);
+    s1.wrapping_add(w7).wrapping_add(s0).wrapping_add(w16)
+}
+
+fn advance(w: [u64; 16]) -> [u64; 16]
+    ensures { result ≡ twin.advance w }
+{
+    let next = extend(w[14], w[9], w[1], w[0]);
+    [
+        w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8],
+        w[9], w[10], w[11], w[12], w[13], w[14], w[15], next,
+    ]
+}
+
+fn temp1(e: u64, f: u64, g: u64, h: u64, k: u64, w: u64) -> u64
+    ensures { result ≡ twin.temp1 e f g h k w }
+{
+    let s1 = e.rotate_right(14) ^ e.rotate_right(18) ^ e.rotate_right(41);
+    let ch = (e & f) ^ (!e & g);
+    h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k).wrapping_add(w)
+}
+
+fn temp2(a: u64, b: u64, c: u64) -> u64
+    ensures { result ≡ twin.temp2 a b c }
+{
+    let s0 = a.rotate_right(28) ^ a.rotate_right(34) ^ a.rotate_right(39);
+    let maj = (a & b) ^ (a & c) ^ (b & c);
+    s0.wrapping_add(maj)
+}
+
+fn round(s: [u64; 8], w: [u64; 16], k: u64) -> [u64; 8]
+    ensures { result ≡ twin.round s w k }
+{
+    let [a, b, c, d, e, f, g, h] = s;
+    let t1 = temp1(e, f, g, h, k, w[0]);
+    let t2 = temp2(a, b, c);
+    [t1.wrapping_add(t2), a, b, c, d.wrapping_add(t1), e, f, g]
+}
+
+fn rounds(state: [u64; 8], words: [u64; 16], constants: &[u64]) -> [u64; 8]
+    ensures { result ≡ twin.rounds state words constants.now }
+{
+    let mut work = state;
+    let mut window = words;
+    for &k in constants {
+        work = round(work, window, k);
+        window = advance(window);
+    }
+    work
+}
+
+fn combine(state: [u64; 8], work: [u64; 8]) -> [u64; 8]
+    ensures { result ≡ twin.combine state work }
+{
+    [
+        state[0].wrapping_add(work[0]),
+        state[1].wrapping_add(work[1]),
+        state[2].wrapping_add(work[2]),
+        state[3].wrapping_add(work[3]),
+        state[4].wrapping_add(work[4]),
+        state[5].wrapping_add(work[5]),
+        state[6].wrapping_add(work[6]),
+        state[7].wrapping_add(work[7]),
+    ]
+}
+
+fn compress(state: [u64; 8], words: [u64; 16]) -> [u64; 8]
+    ensures { result ≡ twin.compress state words }
+{
+    combine(state, rounds(state, words, &K))
+}
+
+fn pad(input: &[u8], bits: [u8; 16]) -> Vec<u8>
+    ensures bytes { result ≡ twin.pad input.now bits }
+    ensures complete { length result % 128 ≡ 0 }
+{
+    // Reserve the final 16 bytes for the length, after the one-byte marker.
+    let zero_count = (239 - input.len() % 128) % 128;
+    let mut bytes = Vec::new();
+    bytes.extend_from_bytes(input);
+    bytes.push(0x80);
+    bytes.extend_from_bytes(Vec::<u8>::zeroed(zero_count).as_slice());
+    bytes.extend_from_bytes(&bits);
+    bytes
+}
+
+fn words(block: &[u8; 128]) -> [u64; 16]
+    ensures { result ≡ twin.words block.now }
+{
+    let groups = block.as_slice().as_chunks::<8>().0;
+    let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = *groups.as_array::<16>().unwrap();
+    [
+        u64::from_be_bytes(a), u64::from_be_bytes(b), u64::from_be_bytes(c), u64::from_be_bytes(d),
+        u64::from_be_bytes(e), u64::from_be_bytes(f), u64::from_be_bytes(g), u64::from_be_bytes(h),
+        u64::from_be_bytes(i), u64::from_be_bytes(j), u64::from_be_bytes(k), u64::from_be_bytes(l),
+        u64::from_be_bytes(m), u64::from_be_bytes(n), u64::from_be_bytes(o), u64::from_be_bytes(p),
+    ]
+}
+
+fn absorb_blocks(start: [u64; 8], blocks: &[[u8; 128]]) -> [u64; 8]
+    ensures { result ≡ foldl twin.absorb start blocks.now }
+{
+    let mut state = start;
+    for block in blocks {
+        state = compress(state, words(block));
+    }
+    state
+}
+
+fn finish(state: [u64; 8], prefix: u8, message: &[u8]) -> [u64; 8]
+    requires { prefix % 128 ≡ 0 }
+    ensures { result ≡ twin.finish state prefix message.now }
+{
+    let bits = (message.len() as u128 + prefix as u128) * 8;
+    let padded = pad(message, bits.to_be_bytes());
+    absorb_blocks(state, padded.as_slice().as_chunks::<128>().0)
+}
+
+fn bytes(state: [u64; 8]) -> [u8; 64]
+    ensures { result ≡ twin.bytes state }
+{
+    let [a, b, c, d, e, f, g, h] = state;
+    let words = [
+        a.to_be_bytes(), b.to_be_bytes(), c.to_be_bytes(), d.to_be_bytes(),
+        e.to_be_bytes(), f.to_be_bytes(), g.to_be_bytes(), h.to_be_bytes(),
+    ];
+    *words.as_slice().as_flattened().as_array::<64>().unwrap()
+}
+
+pub fn sha512(message: &[u8]) -> [u8; 64]
+    ensures { result ≡ twin.sha512 message.now }
+{
+    bytes(finish(INITIAL, 0, message))
+}
+
+fn key_block(key: &[u8]) -> [u64; 16]
+    requires { length key.now ≤ 128 }
+    ensures { result ≡ twin.key_block key.now }
+{
+    let mut block = Vec::new();
+    block.extend_from_bytes(key);
+    block.extend_from_bytes(Vec::<u8>::zeroed(128 - key.len()).as_slice());
+    words(block.as_slice().as_array::<128>().unwrap())
+}
+
+fn mask(k: [u64; 16], pad_word: u64) -> [u64; 16]
+    ensures { result ≡ twin.mask k pad_word }
+{
+    [
+        k[0] ^ pad_word, k[1] ^ pad_word, k[2] ^ pad_word, k[3] ^ pad_word,
+        k[4] ^ pad_word, k[5] ^ pad_word, k[6] ^ pad_word, k[7] ^ pad_word,
+        k[8] ^ pad_word, k[9] ^ pad_word, k[10] ^ pad_word, k[11] ^ pad_word,
+        k[12] ^ pad_word, k[13] ^ pad_word, k[14] ^ pad_word, k[15] ^ pad_word,
+    ]
+}
+
+// The two keyed states are reusable for every PRF call with the same password.
+fn pads(key: &[u8]) -> ([u64; 8], [u64; 8])
+    ensures { result ≡ twin.pads key.now }
+{
+    let k = if key.len() > 128 {
+        key_block(&sha512(key))
+    } else {
+        key_block(key)
+    };
+    (
+        compress(INITIAL, mask(k, 0x3636363636363636)),
+        compress(INITIAL, mask(k, 0x5c5c5c5c5c5c5c5c)),
+    )
+}
+
+// A 128-byte key block followed by a 64-byte digest always ends with this block.
+fn tail_block(digest: [u64; 8]) -> [u64; 16]
+    ensures { result ≡ twin.tail_block digest }
+{
+    [
+        digest[0], digest[1], digest[2], digest[3],
+        digest[4], digest[5], digest[6], digest[7],
+        0x8000000000000000, 0, 0, 0, 0, 0, 0, 1536,
+    ]
+}
+
+fn hmac(inner: [u64; 8], outer: [u64; 8], message: &[u8]) -> [u64; 8]
+    ensures { result ≡ twin.hmac inner outer message.now }
+{
+    compress(outer, tail_block(finish(inner, 128, message)))
+}
+
+pub fn hmac_sha512(key: &[u8], message: &[u8]) -> [u8; 64]
+    ensures { result ≡ twin.hmac_sha512 key.now message.now }
+{
+    let (inner, outer) = pads(key);
+    bytes(hmac(inner, outer, message))
+}
+
+fn xor_words(left: [u64; 8], right: [u64; 8]) -> [u64; 8]
+    ensures { result ≡ twin.xor_words left right }
+{
+    [
+        left[0] ^ right[0], left[1] ^ right[1], left[2] ^ right[2], left[3] ^ right[3],
+        left[4] ^ right[4], left[5] ^ right[5], left[6] ^ right[6], left[7] ^ right[7],
+    ]
+}
+
+fn iterations(inner: [u64; 8], outer: [u64; 8], first: [u64; 8], count: u16) -> [u64; 8]
+    ensures { result ≡ twin.iterate count inner outer first first }
+{
+    let mut left = count;
+    let mut last = first;
+    let mut total = first;
+    while left > 0 {
+        let digest = compress(inner, tail_block(last));
+        last = compress(outer, tail_block(digest));
+        total = xor_words(total, last);
+        left -= 1;
+    }
+    total
+}
+
+/// Both inputs are UTF-8 NFKD. The caller checks the English words and checksum.
+pub(crate) fn mnemonic_seed(phrase: &[u8], passphrase_nfkd: &[u8]) -> [u8; 64]
+    ensures { result ≡ twin.mnemonic_seed phrase.now passphrase_nfkd.now }
+{
+    let (inner, outer) = pads(phrase);
+    let mut salt = Vec::new();
+    salt.extend_from_bytes(b"mnemonic");
+    salt.extend_from_bytes(passphrase_nfkd);
+    salt.extend_from_bytes(&[0, 0, 0, 1]);
+    let first = hmac(inner, outer, salt.as_slice());
+    bytes(iterations(inner, outer, first, 2047))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{hmac_sha512, mnemonic_seed, sha512};
+
+    // RFC 6234. At 112 bytes the marker forces a second block.
+    #[test]
+    fn sha512_padding() -> u8 {
+        let one = [
+            0xdd, 0xaf, 0x35, 0xa1, 0x93, 0x61, 0x7a, 0xba,
+            0xcc, 0x41, 0x73, 0x49, 0xae, 0x20, 0x41, 0x31,
+            0x12, 0xe6, 0xfa, 0x4e, 0x89, 0xa9, 0x7e, 0xa2,
+            0x0a, 0x9e, 0xee, 0xe6, 0x4b, 0x55, 0xd3, 0x9a,
+            0x21, 0x92, 0x99, 0x2a, 0x27, 0x4f, 0xc1, 0xa8,
+            0x36, 0xba, 0x3c, 0x23, 0xa3, 0xfe, 0xeb, 0xbd,
+            0x45, 0x4d, 0x44, 0x23, 0x64, 0x3c, 0xe8, 0x0e,
+            0x2a, 0x9a, 0xc9, 0x4f, 0xa5, 0x4c, 0xa4, 0x9f,
+        ];
+        let two = [
+            0x8e, 0x95, 0x9b, 0x75, 0xda, 0xe3, 0x13, 0xda,
+            0x8c, 0xf4, 0xf7, 0x28, 0x14, 0xfc, 0x14, 0x3f,
+            0x8f, 0x77, 0x79, 0xc6, 0xeb, 0x9f, 0x7f, 0xa1,
+            0x72, 0x99, 0xae, 0xad, 0xb6, 0x88, 0x90, 0x18,
+            0x50, 0x1d, 0x28, 0x9e, 0x49, 0x00, 0xf7, 0xe4,
+            0x33, 0x1b, 0x99, 0xde, 0xc4, 0xb5, 0x43, 0x3a,
+            0xc7, 0xd3, 0x29, 0xee, 0xb6, 0xdd, 0x26, 0x54,
+            0x5e, 0x96, 0xe5, 0x5b, 0x87, 0x4b, 0xe9, 0x09,
+        ];
+        if sha512(b"abc") != one {
+            return 1;
+        }
+        let message = b"abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu";
+        if sha512(message) != two {
+            return 2;
+        }
+        0
+    }
+
+    // RFC 4231 cases 1 and 6.
+    #[test]
+    fn hmac_short_and_long_keys() -> u8 {
+        let short = [
+            0x87, 0xaa, 0x7c, 0xde, 0xa5, 0xef, 0x61, 0x9d,
+            0x4f, 0xf0, 0xb4, 0x24, 0x1a, 0x1d, 0x6c, 0xb0,
+            0x23, 0x79, 0xf4, 0xe2, 0xce, 0x4e, 0xc2, 0x78,
+            0x7a, 0xd0, 0xb3, 0x05, 0x45, 0xe1, 0x7c, 0xde,
+            0xda, 0xa8, 0x33, 0xb7, 0xd6, 0xb8, 0xa7, 0x02,
+            0x03, 0x8b, 0x27, 0x4e, 0xae, 0xa3, 0xf4, 0xe4,
+            0xbe, 0x9d, 0x91, 0x4e, 0xeb, 0x61, 0xf1, 0x70,
+            0x2e, 0x69, 0x6c, 0x20, 0x3a, 0x12, 0x68, 0x54,
+        ];
+        let long = [
+            0x80, 0xb2, 0x42, 0x63, 0xc7, 0xc1, 0xa3, 0xeb,
+            0xb7, 0x14, 0x93, 0xc1, 0xdd, 0x7b, 0xe8, 0xb4,
+            0x9b, 0x46, 0xd1, 0xf4, 0x1b, 0x4a, 0xee, 0xc1,
+            0x12, 0x1b, 0x01, 0x37, 0x83, 0xf8, 0xf3, 0x52,
+            0x6b, 0x56, 0xd0, 0x37, 0xe0, 0x5f, 0x25, 0x98,
+            0xbd, 0x0f, 0xd2, 0x21, 0x5d, 0x6a, 0x1e, 0x52,
+            0x95, 0xe6, 0x4f, 0x73, 0xf6, 0x3f, 0x0a, 0xec,
+            0x8b, 0x91, 0x5a, 0x98, 0x5d, 0x78, 0x65, 0x98,
+        ];
+        if hmac_sha512(&[0x0b; 20], b"Hi There") != short {
+            return 1;
+        }
+        let message = b"Test Using Larger Than Block-Size Key - Hash Key First";
+        if hmac_sha512(&[0xaa; 131], message) != long {
+            return 2;
+        }
+        0
+    }
+
+    // BIP39, first public English test vector.
+    #[test]
+    fn bip39_seed() -> u8 {
+        let phrase = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let expected = [
+            0xc5, 0x52, 0x57, 0xc3, 0x60, 0xc0, 0x7c, 0x72,
+            0x02, 0x9a, 0xeb, 0xc1, 0xb5, 0x3c, 0x05, 0xed,
+            0x03, 0x62, 0xad, 0xa3, 0x8e, 0xad, 0x3e, 0x3e,
+            0x9e, 0xfa, 0x37, 0x08, 0xe5, 0x34, 0x95, 0x53,
+            0x1f, 0x09, 0xa6, 0x98, 0x75, 0x99, 0xd1, 0x82,
+            0x64, 0xc1, 0xe1, 0xc9, 0x2f, 0x2c, 0xf1, 0x41,
+            0x63, 0x0c, 0x7a, 0x3c, 0x4a, 0xb7, 0xc8, 0x1b,
+            0x2f, 0x00, 0x16, 0x98, 0xe7, 0x46, 0x3b, 0x04,
+        ];
+        if mnemonic_seed(phrase, b"TREZOR") != expected {
+            return 1;
+        }
+        0
+    }
+}

@@ -1,0 +1,455 @@
+//! SEC1 public keys and the secp256k1 operations used by BIP32.
+//! Variable-time research code. Use only public vectors or disposable test keys.
+
+ghost { use Rattle.rattle_bitcoin.specs.Curve as wire };
+
+// The wire order is big-endian. Arithmetic starts at the least significant limb.
+type Words = [u64; 4];
+
+const P: Words = [0xffff_fffe_ffff_fc2f, u64::MAX, u64::MAX, u64::MAX];
+const N: Words = [0xbfd2_5e8c_d036_4141, 0xbaae_dce6_af48_a03b, 0xffff_ffff_ffff_fffe, u64::MAX];
+
+fn words(bytes: [u8; 32]) -> Words {
+    let chunks = bytes.as_slice().as_chunks::<8>().0;
+    let [a, b, c, d] = *chunks.as_array::<4>().unwrap();
+    [u64::from_be_bytes(d), u64::from_be_bytes(c), u64::from_be_bytes(b), u64::from_be_bytes(a)]
+}
+
+fn bytes(value: Words) -> [u8; 32] {
+    let [a, b, c, d] = value;
+    let chunks = [d.to_be_bytes(), c.to_be_bytes(), b.to_be_bytes(), a.to_be_bytes()];
+    *chunks.as_slice().as_flattened().as_array::<32>().unwrap()
+}
+
+fn subtract(x: Words, y: Words) -> (Words, bool) {
+    let (a, b0) = x[0].borrowing_sub(y[0], false);
+    let (b, b1) = x[1].borrowing_sub(y[1], b0);
+    let (c, b2) = x[2].borrowing_sub(y[2], b1);
+    let (d, b3) = x[3].borrowing_sub(y[3], b2);
+    ([a, b, c, d], b3)
+}
+
+fn add(x: Words, y: Words) -> (Words, bool) {
+    let (a, c0) = x[0].carrying_add(y[0], false);
+    let (b, c1) = x[1].carrying_add(y[1], c0);
+    let (c, c2) = x[2].carrying_add(y[2], c1);
+    let (d, c3) = x[3].carrying_add(y[3], c2);
+    ([a, b, c, d], c3)
+}
+
+// Input is below twice the modulus, including the carry at bit 256.
+fn reduce(wide: (Words, bool), modulus: Words) -> Words {
+    let (difference, borrow) = subtract(wide.0, modulus);
+    if wide.1 || !borrow { difference } else { wide.0 }
+}
+
+// One row of schoolbook multiplication, x * limb + base.
+fn row(x: Words, limb: u64, base: Words) -> (Words, u64) {
+    let (a, c0) = x[0].carrying_mul(limb, base[0]);
+    let (b, c1) = x[1].carrying_mul_add(limb, c0, base[1]);
+    let (c, c2) = x[2].carrying_mul_add(limb, c1, base[2]);
+    let (d, c3) = x[3].carrying_mul_add(limb, c2, base[3]);
+    ([a, b, c, d], c3)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Field {
+    limbs: Words,
+}
+
+const ZERO: Field = Field { limbs: [0; 4] };
+const ONE: Field = Field { limbs: [1, 0, 0, 0] };
+const SEVEN: Field = Field { limbs: [7, 0, 0, 0] };
+
+impl Field {
+    fn parse(raw: [u8; 32]) -> Option<Self> {
+        let limbs = words(raw);
+        if !subtract(limbs, P).1 {
+            return None;
+        }
+        Some(Self { limbs })
+    }
+
+    fn plus(self, other: Field) -> Self {
+        Self { limbs: reduce(add(self.limbs, other.limbs), P) }
+    }
+
+    fn minus(self, other: Field) -> Self {
+        let (difference, borrow) = subtract(self.limbs, other.limbs);
+        let limbs = if borrow { add(difference, P).0 } else { difference };
+        Self { limbs }
+    }
+
+    fn times(self, other: Field) -> Self {
+        let x = self.limbs;
+        let y = other.limbs;
+        let (a, ah) = row(x, y[0], [0; 4]);
+        let (b, bh) = row(x, y[1], [a[1], a[2], a[3], ah]);
+        let (c, ch) = row(x, y[2], [b[1], b[2], b[3], bh]);
+        let (d, dh) = row(x, y[3], [c[1], c[2], c[3], ch]);
+
+        // 2^256 ≡ 2^32 + 977 mod p. After one fold the high limb is
+        // at most 2^32 + 977. The second fold leaves at most one carry.
+        let factor = 0x1_0000_03d1;
+        let (low, high) = row([d[1], d[2], d[3], dh], factor, [a[0], b[0], c[0], d[0]]);
+        let (value, carry) = row([high, 0, 0, 0], factor, low);
+        Self { limbs: reduce((value, carry != 0), P) }
+    }
+
+    fn square(self) -> Self {
+        self.times(self)
+    }
+
+    fn double(self) -> Self {
+        self.plus(self)
+    }
+
+    fn pow(self, exponent: Words) -> Self {
+        let mut result = ONE;
+        let mut power = self;
+        for &limb in exponent.as_slice() {
+            let mut bits = limb;
+            for _ in 0..64 {
+                if bits & 1 != 0 {
+                    result = result.times(power);
+                }
+                bits = bits >> 1;
+                power = power.square();
+            }
+        }
+        result
+    }
+
+    fn curve_rhs(self) -> Self {
+        self.square().times(self).plus(SEVEN)
+    }
+}
+
+// X/Z², Y/Z³. Only the internal accumulator may represent infinity.
+#[derive(Clone, Copy)]
+struct Jacobian {
+    x: Field,
+    y: Field,
+    z: Field,
+}
+
+const INFINITY: Jacobian = Jacobian { x: ONE, y: ONE, z: ZERO };
+const GX: Field = Field {
+    limbs: [0x59f2_815b_16f8_1798, 0x029b_fcdb_2dce_28d9, 0x55a0_6295_ce87_0b07, 0x79be_667e_f9dc_bbac],
+};
+const GY: Field = Field {
+    limbs: [0x9c47_d08f_fb10_d4b8, 0xfd17_b448_a685_5419, 0x5da4_fbfc_0e11_08a8, 0x483a_da77_26a3_c465],
+};
+
+impl Jacobian {
+    fn double(self) -> Self {
+        if self.z == ZERO || self.y == ZERO {
+            return INFINITY;
+        }
+        let xx = self.x.square();
+        let yy = self.y.square();
+        let s = self.x.times(yy).double().double();
+        let m = xx.double().plus(xx);
+        let x = m.square().minus(s.double());
+        let y = m.times(s.minus(x)).minus(yy.square().double().double().double());
+        let z = self.y.times(self.z).double();
+        Self { x, y, z }
+    }
+
+    fn add_affine(self, ax: Field, ay: Field) -> Self {
+        if self.z == ZERO {
+            return Self { x: ax, y: ay, z: ONE };
+        }
+        let zz = self.z.square();
+        let h = ax.times(zz).minus(self.x);
+        let r = ay.times(zz).times(self.z).minus(self.y);
+        if h == ZERO {
+            return if r == ZERO { self.double() } else { INFINITY };
+        }
+        let hh = h.square();
+        let hhh = hh.times(h);
+        let v = self.x.times(hh);
+        let x = r.square().minus(hhh).minus(v.double());
+        let y = r.times(v.minus(x)).minus(self.y.times(hhh));
+        let z = self.z.times(h);
+        Self { x, y, z }
+    }
+
+    fn generator_multiple(scalar: [u8; 32]) -> Self {
+        let mut point = INFINITY;
+        for &byte in scalar.as_slice() {
+            let mut mask = 128u8;
+            for _ in 0..8 {
+                point = point.double();
+                if byte & mask != 0 {
+                    point = point.add_affine(GX, GY);
+                }
+                mask = mask >> 1;
+            }
+        }
+        point
+    }
+
+    fn affine(self) -> Option<PublicKey> {
+        if self.z == ZERO {
+            return None;
+        }
+        // Fermat inversion z^(p-2).
+        let inverse = self.z.pow([0xffff_fffe_ffff_fc2d, u64::MAX, u64::MAX, u64::MAX]);
+        let inverse2 = inverse.square();
+        let x = self.x.times(inverse2);
+        let y = self.y.times(inverse2).times(inverse);
+        Some(PublicKey { x: bytes(x.limbs), y: bytes(y.limbs) })
+    }
+}
+
+fn scalar(raw: [u8; 32], require_nonzero: bool) -> bool
+    ensures { result ≡ wire.scalar raw require_nonzero }
+{
+    let (high, low) = raw.as_slice().split_at(16);
+    let hi = u128::from_be_bytes(*high.as_array::<16>().unwrap());
+    let lo = u128::from_be_bytes(*low.as_array::<16>().unwrap());
+    (hi < 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe
+        || (hi == 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe && lo < 0xbaae_dce6_af48_a03b_bfd2_5e8c_d036_4141))
+        && (!require_nonzero || !(hi == 0 && lo == 0))
+}
+
+pub(crate) fn add_secret_tweak(secret: [u8; 32], tweak: [u8; 32]) -> Option<[u8; 32]>
+    ensures {
+        elim result [
+          | Some key ↦ (wire.scalar secret true ≡ true) × (wire.scalar tweak false ≡ true)
+                        × (wire.scalar key true ≡ true)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if !scalar(secret, true) || !scalar(tweak, false) {
+        return None;
+    }
+    let child = bytes(reduce(add(words(secret), words(tweak)), N));
+    if !scalar(child, true) {
+        return None;
+    }
+    Some(child)
+}
+
+fn tag(y: [u8; 32]) -> u8
+    ensures { result ≡ wire.tag y }
+{
+    2 + y[31] % 2
+}
+
+/// A finite secp256k1 point. The caller chooses its wire encoding explicitly.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct PublicKey {
+    x: [u8; 32],
+    y: [u8; 32],
+}
+
+impl PublicKey {
+    fn lift(x: [u8; 32], prefix: u8) -> Option<Self>
+        ensures { elim result [ Some key ↦ (key.x ≡ x) × (wire.tag key.y ≡ prefix) | None ↦ ⊤ ] }
+    {
+        let rhs = Field::parse(x)?.curve_rhs();
+        // BIP340 lift_x. Since p ≡ 3 mod 4, try the exponent (p + 1) / 4.
+        let root = rhs.pow([0xffff_ffff_bfff_ff0c, u64::MAX, u64::MAX, 0x3fff_ffff_ffff_ffff]);
+        if root.square() != rhs {
+            return None;
+        }
+        let y = bytes(root.limbs);
+        if tag(y) == prefix {
+            return Some(Self { x, y });
+        }
+        let other = bytes(ZERO.minus(root).limbs);
+        if tag(other) != prefix {
+            return None;
+        }
+        Some(Self { x, y: other })
+    }
+
+    /// Parse one complete compressed or uncompressed SEC1 key. Reject hybrid headers.
+    pub fn parse(bytes: &[u8]) -> Option<Self>
+        ensures canonical {
+            elim result [
+              | Some key ↦ (bytes.now ≡ wire.compressed key) ⊎ (bytes.now ≡ wire.uncompressed key)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let (prefix, body) = bytes.split_first()?;
+        if *prefix == 2 || *prefix == 3 {
+            return Self::lift(*body.as_array::<32>()?, *prefix);
+        }
+        if *prefix != 4 {
+            return None;
+        }
+        let (x, tail) = body.split_first_chunk::<32>()?;
+        let y = tail.as_array::<32>()?;
+        if Field::parse(*x)?.curve_rhs() != Field::parse(*y)?.square() {
+            return None;
+        }
+        Some(Self { x: *x, y: *y })
+    }
+
+    /// Lift an x-only public key to the point with even y.
+    pub fn from_x_only(x: [u8; 32]) -> Option<Self>
+        ensures { elim result [ Some key ↦ (key.x ≡ x) × (wire.tag key.y ≡ 2) | None ↦ ⊤ ] }
+    {
+        Self::lift(x, 2)
+    }
+
+    pub fn compressed(self) -> [u8; 33]
+        ensures { result ≡ wire.compressed self }
+    {
+        let mut out = [0; 33];
+        let (header, body) = out.as_mut_slice().split_at_mut(1);
+        header.copy_from_slice(&[tag(self.y)]);
+        body.copy_from_slice(&self.x);
+        out
+    }
+
+    pub fn uncompressed(self) -> [u8; 65]
+        ensures { result ≡ wire.uncompressed self }
+    {
+        let mut out = [0; 65];
+        let (header, body) = out.as_mut_slice().split_at_mut(1);
+        header.copy_from_slice(&[4]);
+        let (x, y) = body.split_at_mut(32);
+        x.copy_from_slice(&self.x);
+        y.copy_from_slice(&self.y);
+        out
+    }
+
+    pub fn x_only(self) -> [u8; 32]
+        ensures { result ≡ self.x }
+    {
+        self.x
+    }
+
+    /// Multiply the generator by a big-endian scalar in 1..n. Variable time.
+    pub fn from_secret(secret: [u8; 32]) -> Option<Self>
+        ensures { elim result [ Some _ ↦ wire.scalar secret true ≡ true | None ↦ ⊤ ] }
+    {
+        if !scalar(secret, true) {
+            return None;
+        }
+        Jacobian::generator_multiple(secret).affine()
+    }
+
+    /// BIP32 point addition. A zero tweak preserves the point. Reject infinity.
+    pub fn add_tweak(self, tweak: [u8; 32]) -> Option<Self>
+        ensures { elim result [ Some _ ↦ wire.scalar tweak false ≡ true | None ↦ ⊤ ] }
+    {
+        if !scalar(tweak, false) {
+            return None;
+        }
+        let x = Field { limbs: words(self.x) };
+        let y = Field { limbs: words(self.y) };
+        Jacobian::generator_multiple(tweak).add_affine(x, y).affine()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PublicKey, add_secret_tweak};
+
+    // BIP340's generator G and group order n.
+    const GENERATOR: [u8; 65] = [
+        4,
+        0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87, 0x0b, 0x07,
+        0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16, 0xf8, 0x17, 0x98,
+        0x48, 0x3a, 0xda, 0x77, 0x26, 0xa3, 0xc4, 0x65, 0x5d, 0xa4, 0xfb, 0xfc, 0x0e, 0x11, 0x08, 0xa8,
+        0xfd, 0x17, 0xb4, 0x48, 0xa6, 0x85, 0x54, 0x19, 0x9c, 0x47, 0xd0, 0x8f, 0xfb, 0x10, 0xd4, 0xb8,
+    ];
+    const ORDER: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe,
+        0xba, 0xae, 0xdc, 0xe6, 0xaf, 0x48, 0xa0, 0x3b, 0xbf, 0xd2, 0x5e, 0x8c, 0xd0, 0x36, 0x41, 0x41,
+    ];
+
+    #[test]
+    fn sec1_encodings() -> u8 {
+        let Some(g) = PublicKey::parse(&GENERATOR) else { return 1; };
+        let mut encoded = g.compressed();
+        if encoded[0] != 2 || g.uncompressed() != GENERATOR || PublicKey::parse(&encoded) != Some(g) {
+            return 2;
+        }
+        encoded[0] = 3;
+        let Some(negative) = PublicKey::parse(&encoded) else { return 3; };
+        if negative == g || negative.compressed() != encoded || PublicKey::from_x_only(negative.x_only()) != Some(g) {
+            return 4;
+        }
+        encoded[0] = 4;
+        if PublicKey::parse(&encoded).is_some() || PublicKey::parse(&[]).is_some() {
+            return 5;
+        }
+        let mut bad = GENERATOR;
+        bad[0] = 6;
+        if PublicKey::parse(&bad).is_some() {
+            return 6;
+        }
+        bad[0] = 4;
+        bad[64] = 0xb9;
+        if PublicKey::parse(&bad).is_some() {
+            return 7;
+        }
+        0
+    }
+
+    #[test]
+    fn bip340_public_keys() -> u8 {
+        // BIP340 vectors 0 and 5. The second x has no lift.
+        let mut three = [0; 32];
+        three[31] = 3;
+        let valid = [
+            0xf9, 0x30, 0x8a, 0x01, 0x92, 0x58, 0xc3, 0x10, 0x49, 0x34, 0x4f, 0x85, 0xf8, 0x9d, 0x52, 0x29,
+            0xb5, 0x31, 0xc8, 0x45, 0x83, 0x6f, 0x99, 0xb0, 0x86, 0x01, 0xf1, 0x13, 0xbc, 0xe0, 0x36, 0xf9,
+        ];
+        let off_curve = [
+            0xee, 0xfd, 0xea, 0x4c, 0xdb, 0x67, 0x77, 0x50, 0xa4, 0x20, 0xfe, 0xe8, 0x07, 0xea, 0xcf, 0x21,
+            0xeb, 0x98, 0x98, 0xae, 0x79, 0xb9, 0x76, 0x87, 0x66, 0xe4, 0xfa, 0xa0, 0x4a, 0x2d, 0x4a, 0x34,
+        ];
+        let Some(point) = PublicKey::from_secret(three) else { return 1; };
+        if point.x_only() != valid || PublicKey::from_x_only(valid) != Some(point) {
+            return 2;
+        }
+        if PublicKey::from_x_only(off_curve).is_some() || PublicKey::from_x_only([0xff; 32]).is_some() {
+            return 3;
+        }
+        0
+    }
+
+    #[test]
+    fn bip32_scalar_boundaries() -> u8 {
+        let zero = [0; 32];
+        let mut one = zero;
+        one[31] = 1;
+        let mut neg_one = ORDER;
+        neg_one[31] = 0x40;
+        let Some(g) = PublicKey::from_secret(one) else { return 1; };
+        if g.uncompressed() != GENERATOR || PublicKey::from_secret(zero).is_some()
+            || PublicKey::from_secret(ORDER).is_some()
+        {
+            return 2;
+        }
+        if g.add_tweak(zero) != Some(g) || g.add_tweak(ORDER).is_some() || g.add_tweak(neg_one).is_some() {
+            return 3;
+        }
+        if add_secret_tweak(one, zero) != Some(one) || add_secret_tweak(one, neg_one).is_some()
+            || add_secret_tweak(one, ORDER).is_some() || add_secret_tweak(zero, one).is_some()
+            || add_secret_tweak(ORDER, one).is_some()
+        {
+            return 4;
+        }
+        let mut neg_two = ORDER;
+        neg_two[31] = 0x3f;
+        if add_secret_tweak(neg_one, neg_one) != Some(neg_two) {
+            return 5;
+        }
+        let mut two = zero;
+        two[31] = 2;
+        if g.add_tweak(one) != PublicKey::from_secret(two) || g.add_tweak(one).is_none() {
+            return 6;
+        }
+        0
+    }
+}

@@ -1,0 +1,25 @@
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.rattle_bitcoin.types use curve-PublicKey as PublicKey
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, take
+from std.Bool use Bool, not, ◌&&◌, ◌||◌
+from std.List use List, ◌++◌, ◌∷◌
+
+abbrev pub tag : List ℕ → ℕ
+tag y = 2 + get_or y 31 0 % 2
+
+abbrev pub compressed : PublicKey → List ℕ
+compressed key = tag key.y ∷ key.x
+
+abbrev pub uncompressed : PublicKey → List ℕ
+uncompressed key = 4 ∷ (key.x ++ key.y)
+
+-- BIP32 permits a zero tweak, but never a zero secret.
+abbrev pub scalar : List ℕ → Bool → Bool
+scalar bytes require_nonzero =
+    let hi = of_big_endian (take 16 bytes) in
+    let lo = of_big_endian (drop 16 bytes) in
+    (ltb hi 0xfffffffffffffffffffffffffffffffe
+        || (eqb hi 0xfffffffffffffffffffffffffffffffe && ltb lo 0xbaaedce6af48a03bbfd25e8cd0364141))
+    && (not require_nonzero || not (eqb hi 0 && eqb lo 0))

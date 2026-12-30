@@ -1,16 +1,22 @@
+pub mod Bech32
+pub mod Sha512
 pub mod Classify
 pub mod Digest
 pub mod Locks
 pub mod Merkle
+pub mod Mnemonic
 pub mod Outpoint
 pub mod Ripe
 pub mod Script
 pub mod Sha
 
+pub from Bech32 use *
+pub from Sha512 use *
 pub from Classify use *
 pub from Digest use *
 pub from Locks use *
 pub from Merkle use *
+pub from Mnemonic use *
 pub from Outpoint use *
 pub from Ripe use *
 pub from Script use *

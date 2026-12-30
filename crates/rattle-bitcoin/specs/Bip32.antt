@@ -1,0 +1,15 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use big_endian
+from Rattle.rattle_bitcoin.specs.Network use main
+from Rattle.rattle_bitcoin.types use bip32-Header as Header
+from std.Bool use Bool, cond
+from std.List use List, ◌++◌, ◌∷◌, []
+
+abbrev pub version : Bool → Bool → ℕ
+version mainnet secret =
+    cond mainnet (cond secret 0x0488ade4 0x0488b21e) (cond secret 0x04358394 0x043587cf)
+
+abbrev pub payload : Header → Bool → List ℕ → List ℕ
+payload header secret material =
+    big_endian 4 (version (main header.network) secret) ++ [ header.depth ]
+    ++ big_endian 4 header.fingerprint ++ big_endian 4 header.index ++ header.chain_code ++ material

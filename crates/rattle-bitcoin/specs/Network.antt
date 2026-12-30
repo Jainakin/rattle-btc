@@ -1,0 +1,68 @@
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.rattle_bitcoin.types use address-Address as Address, address-Network as Network
+from native.Bool use eqb, leb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub main : Network → Bool
+main Network.Mainnet = true
+main _ = false
+
+abbrev pub regtest : Network → Bool
+regtest Network.Regtest = true
+regtest _ = false
+
+-- Tags 1 and 2 identify legacy address families. Tags 3, 4 and 5
+-- identify bc, tb and bcrt. Zero is never valid.
+abbrev pub legacy : Network → ℕ
+legacy net = cond (main net) 1 2
+
+abbrev pub witness : Network → ℕ
+witness net = cond (main net) 3 (cond (regtest net) 5 4)
+
+abbrev pub accepts : Network → ℕ → Bool
+accepts net tag = eqb tag (legacy net) || eqb tag (witness net)
+
+abbrev pub version : Network → Bool → ℕ
+version net script = cond (main net) (cond script 5 0) (cond script 196 111)
+
+abbrev pub hrp : Network → List ℕ
+hrp net = cond (main net) [ 98, 99 ] (cond (regtest net) [ 98, 99, 114, 116 ] [ 116, 98 ])
+
+abbrev pub prefix : List ℕ → ℕ
+prefix text =
+    let x = get_or text 0 0 in
+    let y = get_or text 1 0 in
+    let z = get_or text 2 0 in
+    let b = eqb x 98 || eqb x 66 in
+    let c = eqb y 99 || eqb y 67 in
+    cond (eqb (length text) 0) 0
+      (cond (eqb x 49 || eqb x 51) 1
+        (cond (eqb x 109 || eqb x 110 || eqb x 50) 2
+          (cond (leb 3 (length text) && b && c && eqb z 49) 3
+            (cond (leb 3 (length text) && (eqb x 116 || eqb x 84) && (eqb y 98 || eqb y 66) && eqb z 49) 4
+              (cond (leb 5 (length text) && b && c && (eqb z 114 || eqb z 82)
+                    && (eqb (get_or text 3 0) 116 || eqb (get_or text 3 0) 84) && eqb (get_or text 4 0) 49)
+                5 0)))))
+
+-- Both the encoder and decoder establish accepts on the textual prefix.
+-- Intersecting their accepted sets can only yield the documented overlaps.
+pub separation : (a b : Network) (tag : ℕ)
+    → accepts a tag ≡ true → accepts b tag ≡ true
+    → (main a ≡ main b) × (3 ≤ tag → witness a ≡ witness b)
+separation a b tag first second = (grind, λ witness_tag. grind)
+
+pub shared_test : (tag : ℕ) → accepts Network.Testnet tag ≡ accepts Network.Signet tag
+shared_test tag = refl
+
+pub shared_legacy : legacy Network.Regtest ≡ legacy Network.Testnet
+shared_legacy = refl
+
+abbrev pub script : Address → List ℕ
+script (Address.P2pkh h) = 118 ∷ 169 ∷ 20 ∷ (h ++ [ 136, 172 ])
+script (Address.P2sh h) = 169 ∷ 20 ∷ (h ++ [ 135 ])
+script (Address.P2wpkh h) = 0 ∷ 20 ∷ h
+script (Address.P2wsh h) = 0 ∷ 32 ∷ h
+script (Address.P2tr k) = 81 ∷ 32 ∷ k

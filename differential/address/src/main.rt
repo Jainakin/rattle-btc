@@ -1,0 +1,43 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{Address, Network, PublicKey, decode_address, encode_address};
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, rest) = request.split_first()?;
+    let (chain, bytes) = rest.split_first()?;
+    if bytes.len() > 128 {
+        return None;
+    }
+    let network = match *chain {
+        0 => Network::Mainnet,
+        1 => Network::Testnet,
+        2 => Network::Signet,
+        3 => Network::Regtest,
+        _ => return None,
+    };
+    let address = match *op {
+        b'D' => return Some(decode_address(bytes, network)?.script_pubkey()),
+        b'E' => Address::from_script(bytes)?,
+        b'P' => Address::p2pkh(PublicKey::parse(bytes)?, true),
+        b'U' => Address::p2pkh(PublicKey::parse(bytes)?, false),
+        b'W' => Address::p2wpkh(PublicKey::parse(bytes)?),
+        b'T' => Address::p2tr(PublicKey::from_x_only(*bytes.as_array()?)?),
+        b'S' => Address::p2sh(bytes),
+        b'H' => Address::p2wsh(bytes),
+        _ => return None,
+    };
+    encode_address(address, network)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(131).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2 };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

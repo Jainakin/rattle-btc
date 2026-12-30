@@ -1,0 +1,76 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sha512 {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, ℕ, ◌-◌
+use Rattle.rattle_bitcoin.crate.needs {𝓁} as needs
+from Rattle.rattle_bitcoin.specs.Sha512 use advance, combine, compress, constants, extend, iterate, mask, round, rounds, tail_block, temp1, temp2, xor_words
+from native.List use get_elem?-eq-get_or
+from std.List use List
+from std.Path use ap, ◌≡◌
+
+pub sha512-extend-returns : needs.sha512-extend-returns-goal
+unfolding extend
+sha512-extend-returns known = grind_qf
+
+pub sha512-advance-returns : needs.sha512-advance-returns-goal
+unfolding advance
+sha512-advance-returns known = grind (get_elem?-eq-get_or known.args.w 0)
+
+pub sha512-temp1-returns : needs.sha512-temp1-returns-goal
+unfolding temp1
+sha512-temp1-returns known = grind_qf
+
+pub sha512-temp2-returns : needs.sha512-temp2-returns-goal
+unfolding temp2
+sha512-temp2-returns known = grind_qf
+
+pub sha512-round-returns : needs.sha512-round-returns-goal
+unfolding round
+sha512-round-returns known =
+    grind (get_elem?-eq-get_or known.args.s 0, get_elem?-eq-get_or known.args.w 0)
+
+pub sha512-rounds-loop-k-preserved : needs.sha512-rounds-loop-k-preserved-goal
+sha512-rounds-loop-k-preserved known =
+    let first = rw known.in-Some.is at known.next.ensures.value.lower in
+    let before = rw first at known.loop-k.invariant in grind_qf
+
+pub sha512-rounds-returns : needs.sha512-rounds-returns-goal
+unfolding rounds
+sha512-rounds-returns known =
+    let empty = (rw known.in-None.is at known.next.ensures.value.lower).0 in
+    ap (λ (pair : List ℕ × List ℕ). pair.0) (rw empty at known.loop-k.invariant)
+
+pub sha512-combine-returns : needs.sha512-combine-returns-goal
+unfolding combine
+sha512-combine-returns known =
+    grind (get_elem?-eq-get_or known.args.state 0, get_elem?-eq-get_or known.args.work 0)
+
+pub sha512-compress-returns : needs.sha512-compress-returns-goal
+unfolding compress constants
+sha512-compress-returns known = grind_qf
+
+pub sha512-mask-returns : needs.sha512-mask-returns-goal
+unfolding mask
+sha512-mask-returns known = grind (get_elem?-eq-get_or known.args.k 0)
+
+pub sha512-tail_block-returns : needs.sha512-tail_block-returns-goal
+unfolding tail_block
+sha512-tail_block-returns known = grind (get_elem?-eq-get_or known.args.digest 0)
+
+pub sha512-xor_words-returns : needs.sha512-xor_words-returns-goal
+unfolding xor_words
+sha512-xor_words-returns known =
+    grind (get_elem?-eq-get_or known.args.left 0, get_elem?-eq-get_or known.args.right 0)
+
+pub sha512-iterations-loop-left-preserved : needs.sha512-iterations-loop-left-preserved-goal
+unfolding iterate
+sha512-iterations-loop-left-preserved it =
+    let now = it.loop-left in
+    let left : now.left ≡ suc (now.left - 1) = omega only it.loop-left-test.is in
+    let before = rw left at now.invariant in grind_qf
+
+pub sha512-iterations-returns : needs.sha512-iterations-returns-goal
+unfolding iterate
+sha512-iterations-returns it =
+    let now = it.loop-left in
+    let done : now.left ≡ 0 = omega only it.loop-left-test.is in
+    rw done at now.invariant

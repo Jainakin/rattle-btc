@@ -1,0 +1,191 @@
+//! English BIP39 mnemonics. The caller supplies entropy and a normalized passphrase.
+
+use crate::{english::ENGLISH, sha256, sha512::mnemonic_seed};
+
+ghost { use Rattle.rattle_bitcoin.specs.Mnemonic as bip39 };
+ghost { use Rattle.rattle_bitcoin.specs.Sha512 as kdf };
+
+fn valid_size(size: usize) -> bool
+    ensures { result ≡ bip39.valid_size size }
+{
+    size >= 16 && size <= 32 && size % 4 == 0
+}
+
+fn octet(x: u8) -> [u8; 8]
+    ensures { result ≡ bip39.octet x }
+{
+    [
+        (x >> 7) & 1, (x >> 6) & 1, (x >> 5) & 1, (x >> 4) & 1,
+        (x >> 3) & 1, (x >> 2) & 1, (x >> 1) & 1, x & 1,
+    ]
+}
+
+fn with_checksum(entropy: &[u8]) -> Vec<u8>
+    requires { bip39.valid_size (length entropy.now) ≡ true }
+    ensures { length result ≡ 8 * length entropy.now + length entropy.now / 4 }
+{
+    let mut bits = Vec::new();
+    for &byte in entropy {
+        bits.extend_from_bytes(&octet(byte));
+    }
+    let check = octet(sha256(entropy)[0]);
+    let (prefix, _) = check.as_slice().split_at(entropy.len() / 4);
+    bits.extend_from_bytes(prefix);
+    bits
+}
+
+fn pack(bits: &[u8]) -> usize {
+    let mut value = 0usize;
+    for &bit in bits {
+        value = (value << 1) | bit as usize;
+    }
+    value
+}
+
+fn render(bits: &[u8], words: &[&str; 2048]) -> Vec<u8> {
+    let mut phrase = Vec::new();
+    for group in bits.as_chunks::<11>().0 {
+        if !phrase.is_empty() {
+            phrase.push(b' ');
+        }
+        let index = pack(group) % 2048;
+        phrase.extend_from_bytes(words[index].as_bytes());
+    }
+    phrase
+}
+
+/// Encode 16, 20, 24, 28 or 32 bytes of caller-supplied entropy.
+pub fn mnemonic_from_entropy(entropy: &[u8]) -> Option<Vec<u8>>
+    ensures {
+        elim result [
+          | Some _ ↦ bip39.valid_size (length entropy.now) ≡ true
+          | None ↦ bip39.valid_size (length entropy.now) ≡ false
+        ]
+    }
+{
+    if !valid_size(entropy.len()) {
+        return None;
+    }
+    let bits = with_checksum(entropy);
+    Some(render(bits.as_slice(), ENGLISH))
+}
+
+fn parse_bits(phrase: &[u8], words: &[&str]) -> Option<Vec<u8>> {
+    let mut bits = Vec::new();
+    for word in phrase.split(|byte: &u8| *byte == b' ') {
+        let text = core::str::from_utf8(word).ok()?;
+        let index = words.binary_search(&text).ok()?;
+        bits.push(((index >> 10) & 1) as u8);
+        bits.push(((index >> 9) & 1) as u8);
+        bits.push(((index >> 8) & 1) as u8);
+        bits.extend_from_bytes(&octet((index % 256) as u8));
+    }
+    Some(bits)
+}
+
+/// Require the exact English spelling, single spaces and the BIP39 checksum.
+pub fn mnemonic_entropy(phrase: &[u8]) -> Option<Vec<u8>>
+    ensures {
+        elim result [
+          | Some raw ↦ (bip39.valid_size (length raw) ≡ true)
+              × (length phrase.now ≤ 215)
+          | None ↦ ⊤
+        ]
+    }
+{
+    // At most 24 words of eight bytes and 23 spaces.
+    if phrase.len() > 215 {
+        return None;
+    }
+    let bits = parse_bits(phrase, ENGLISH.as_slice())?;
+    // Each three-word group contributes 32 bits of entropy and one checksum bit.
+    if bits.len() < 132 || bits.len() > 264 || bits.len() % 33 != 0 {
+        return None;
+    }
+    let (raw, _) = bits.as_slice().split_at(bits.len() / 33 * 32);
+    let mut entropy = Vec::new();
+    for group in raw.as_chunks::<8>().0 {
+        entropy.push(u8::try_from(pack(group)).ok()?);
+    }
+    if mnemonic_from_entropy(entropy.as_slice())?.as_slice() != phrase {
+        return None;
+    }
+    Some(entropy)
+}
+
+/// The caller supplies the passphrase in UTF-8 NFKD. Use "" for no passphrase.
+/// English words are already NFKD. Validate them before deriving the seed.
+pub fn seed_from_mnemonic(phrase: &[u8], passphrase_nfkd: &str) -> Option<[u8; 64]>
+    ensures {
+        elim result [
+          | Some seed ↦ (seed ≡ kdf.mnemonic_seed phrase.now passphrase_nfkd.now)
+              × (length phrase.now ≤ 215)
+          | None ↦ ⊤
+        ]
+    }
+{
+    mnemonic_entropy(phrase)?;
+    Some(mnemonic_seed(phrase, passphrase_nfkd.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{mnemonic_entropy, mnemonic_from_entropy, seed_from_mnemonic};
+
+    // Public Trezor vectors and the same BIP39 construction at the intermediate sizes.
+    #[test]
+    fn english_entropy_sizes() -> u8 {
+        let words16 = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        if mnemonic_from_entropy(&[0; 16]) != Some(words16.to_vec())
+            || mnemonic_entropy(words16) != Some(Vec::from([0; 16]))
+        {
+            return 1;
+        }
+        let words20 = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon address";
+        if mnemonic_from_entropy(&[0; 20]) != Some(words20.to_vec())
+            || mnemonic_entropy(words20) != Some(Vec::from([0; 20]))
+        {
+            return 2;
+        }
+        let words24 = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon agent";
+        if mnemonic_from_entropy(&[0; 24]) != Some(words24.to_vec())
+            || mnemonic_entropy(words24) != Some(Vec::from([0; 24]))
+        {
+            return 3;
+        }
+        let words28 = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon admit";
+        if mnemonic_from_entropy(&[0; 28]) != Some(words28.to_vec())
+            || mnemonic_entropy(words28) != Some(Vec::from([0; 28]))
+        {
+            return 4;
+        }
+        let words32 = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+        if mnemonic_from_entropy(&[0; 32]) != Some(words32.to_vec())
+            || mnemonic_entropy(words32) != Some(Vec::from([0; 32]))
+        {
+            return 5;
+        }
+        0
+    }
+
+    #[test]
+    fn reject_bad_length_words_spacing_and_checksum() -> u8 {
+        if mnemonic_from_entropy(&[0; 15]).is_some() || mnemonic_from_entropy(&[0; 17]).is_some()
+            || mnemonic_from_entropy(&[0; 33]).is_some()
+        {
+            return 1;
+        }
+        let wrong = b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon";
+        if mnemonic_entropy(wrong).is_some() || seed_from_mnemonic(wrong, "TREZOR").is_some() {
+            return 2;
+        }
+        if mnemonic_entropy(b"zzzz abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").is_some()
+            || mnemonic_entropy(b"abandon  abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").is_some()
+            || mnemonic_entropy(b"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about").is_some()
+            || mnemonic_entropy(&[0xff; 48]).is_some()
+        {
+            return 3;
+        }
+        0
+    }
+}

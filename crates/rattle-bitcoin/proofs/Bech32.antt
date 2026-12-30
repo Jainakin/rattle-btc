@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Bech32 {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_bitcoin.crate.needs {𝓁} as needs
+from Rattle.rattle_bitcoin.specs.Bech32 use expand, feedback, step
+
+pub bech32-feedback-returns : needs.bech32-feedback-returns-goal
+unfolding feedback
+bech32-feedback-returns known = grind_qf
+
+pub bech32-step-returns : needs.bech32-step-returns-goal
+unfolding step
+bech32-step-returns known = grind_qf
+
+pub bech32-polymod-loop-lo-init : needs.bech32-polymod-loop-lo-init-goal
+unfolding expand
+bech32-polymod-loop-lo-init known = grind_qf

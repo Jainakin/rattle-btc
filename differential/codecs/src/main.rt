@@ -1,0 +1,59 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    decode_base58check, decode_bech32, decode_witness, encode_base58check,
+    encode_bech32, encode_witness,
+};
+
+// Tag (checksum family or witness version), one-byte HRP length, HRP, body.
+fn frame(tag: u8, hrp: &[u8], body: &[u8]) -> Option<Vec<u8>> {
+    if hrp.len() > 83 {
+        return None;
+    }
+    let mut out = Vec::from([tag, hrp.len() as u8]);
+    out.extend_from_bytes(hrp);
+    out.extend_from_bytes(body);
+    Some(out)
+}
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = request.split_first()?;
+    match *op {
+        b'B' => encode_base58check(bytes),
+        b'b' => decode_base58check(bytes),
+        b'G' | b'W' => {
+            let (head, rest) = bytes.split_first_chunk::<2>()?;
+            let (hrp, body) = rest.split_at_checked(head[1] as usize)?;
+            if *op == b'W' {
+                return encode_witness(hrp, head[0], body);
+            }
+            if head[0] > 1 {
+                return None;
+            }
+            encode_bech32(hrp, body, head[0] == 1)
+        }
+        b'g' => {
+            let (hrp, words, bech32m) = decode_bech32(bytes)?;
+            frame(if bech32m { 1 } else { 0 }, hrp.as_slice(), words.as_slice())
+        }
+        b'w' => {
+            let (hrp, version, program) = decode_witness(bytes)?;
+            frame(version, hrp.as_slice(), program.as_slice())
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // The longest valid request is a 112-character Base58Check string and its opcode.
+    let mut request = Vec::new();
+    if io::stdin().take(114).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2; };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

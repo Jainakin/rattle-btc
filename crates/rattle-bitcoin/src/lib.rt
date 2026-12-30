@@ -1,27 +1,42 @@
 #![total]
 
+mod address;
 mod amount;
+mod base58;
+mod bech32;
+mod bip32;
 mod bounded;
 mod classify;
+mod curve;
 mod digest;
+mod english;
 mod identifiers;
 mod locktime;
 mod merkle;
+mod mnemonic;
 pub mod opcodes;
 mod outpoint;
 mod ripe;
 mod script;
 mod scriptnum;
 mod sha;
+mod sha512;
 
 use digest::parent;
+pub use address::{Address, Network, decode_address, encode_address};
 pub use amount::Amount;
+pub use base58::{decode_base58check, encode_base58check};
+pub use bech32::{decode_bech32, decode_witness, encode_bech32, encode_witness};
+pub use bip32::{Xpriv, Xpub};
+pub use curve::PublicKey;
+pub use sha512::{hmac_sha512, sha512};
 pub use bounded::{read_bytes, write_bytes};
 pub use classify::{ScriptClass, classify_script};
 pub use digest::{hash160, ripemd160, sha256, sha256d, tagged_hash};
 pub use identifiers::{BlockHash, Txid, Wtxid};
 pub use locktime::{AbsoluteLockTime, BlockContext, RelativeLockTime, Sequence, Version};
 pub use merkle::merkle_root;
+pub use mnemonic::{mnemonic_entropy, mnemonic_from_entropy, seed_from_mnemonic};
 pub use outpoint::OutPoint;
 pub use script::{encode_push, is_push_only, is_well_formed, read_instruction};
 pub use scriptnum::{decode_script_num, encode_script_num};
