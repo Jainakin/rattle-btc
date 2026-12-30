@@ -54,7 +54,7 @@ fn settle(
     let weight = larger.weight().ok_or(invalid)?;
     let fee = params.fee_rate.fee(weight).ok_or(invalid)?;
     if let Some(value) = remainder.checked_sub(fee) {
-        if value.to_sat() > 0 && value.to_sat().checked_add(1).ok_or(invalid)? >= threshold.to_sat() {
+        if value.to_sat() > 0 && value.to_sat() >= threshold.to_sat() {
             if weight.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
             let out = TxOut { value, script_pubkey: script.to_vec() };
             return Ok(Draw { indices, total, weight, fee, minimum_fee: fee, change: Some(out) });
