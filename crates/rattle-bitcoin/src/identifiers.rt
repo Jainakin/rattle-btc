@@ -41,7 +41,7 @@ macro_rules! identifier {
                 ensures order { result ≡ reverse self.bytes }
                 ensures round_trip { reverse result ≡ self.bytes }
             {
-                self.bytes
+                reversed(self.bytes)
             }
         }
     };
