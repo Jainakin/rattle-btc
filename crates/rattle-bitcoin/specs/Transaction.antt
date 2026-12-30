@@ -1,0 +1,38 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_bitcoin.specs.Outpoint use encode as outpoint
+from Rattle.rattle_bitcoin.types use transaction-TxIn as TxIn, transaction-TxOut as TxOut, transaction-Transaction as Tx
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub has_witness : List TxIn → Bool
+has_witness [] = false
+has_witness (x ∷ xs) = not (eqb (length x.witness) 0) || has_witness xs
+
+abbrev pub field : Bytes → Bytes → Bytes
+field front bytes = (front ++ encode (length bytes)) ++ bytes
+
+abbrev pub input : Bytes → TxIn → Bytes
+input front x = field (front ++ outpoint x.previous_output) x.script_sig ++ little_endian 4 x.sequence
+
+abbrev pub output : Bytes → TxOut → Bytes
+output front x = field (front ++ little_endian 8 x.value) x.script_pubkey
+
+abbrev pub stack : Bytes → TxIn → Bytes
+stack front x = foldl field (front ++ encode (length x.witness)) x.witness
+
+abbrev pub serialize : Tx → Bool → Bytes
+serialize tx with_witness =
+    let extended = with_witness && has_witness tx.inputs in
+    let version = little_endian 4 tx.version in
+    let header = cond extended (version ++ [ 0, 1 ]) version in
+    let vin = foldl input (header ++ encode (length tx.inputs)) tx.inputs in
+    let vout = foldl output (vin ++ encode (length tx.outputs)) tx.outputs in
+    let payload = cond extended (foldl stack vout tx.inputs) vout in
+    payload ++ little_endian 4 tx.lock_time

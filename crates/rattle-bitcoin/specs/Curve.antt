@@ -1,10 +1,11 @@
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌
+from Prim.Native.Nat use bit_xor, ℕ, ◌%◌, ◌+◌
 from Rattle.core.specs.Numbers.Bits use of_big_endian
+from Rattle.rattle_bitcoin.specs.Hash use sha256
 from Rattle.rattle_bitcoin.types use curve-PublicKey as PublicKey
-from native.Bool use eqb, ltb
-from native.List use drop, get_or, take
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, replicate, take
 from std.Bool use Bool, not, ◌&&◌, ◌||◌
-from std.List use List, ◌++◌, ◌∷◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
 
 abbrev pub tag : List ℕ → ℕ
 tag y = 2 + get_or y 31 0 % 2
@@ -23,3 +24,28 @@ scalar bytes require_nonzero =
     (ltb hi 0xfffffffffffffffffffffffffffffffe
         || (eqb hi 0xfffffffffffffffffffffffffffffffe && ltb lo 0xbaaedce6af48a03bbfd25e8cd0364141))
     && (not require_nonzero || not (eqb hi 0 && eqb lo 0))
+
+-- r is a field element for Schnorr, a nonzero scalar for ECDSA.
+abbrev pub coordinate : List ℕ → Bool
+coordinate bytes =
+    let hi = of_big_endian (take 16 bytes) in
+    let lo = of_big_endian (drop 16 bytes) in
+    ltb hi 0xffffffffffffffffffffffffffffffff || ltb lo 0xfffffffffffffffffffffffefffffc2f
+
+abbrev pub low_s : List ℕ → Bool
+low_s bytes =
+    let hi = of_big_endian (take 16 bytes) in
+    let lo = of_big_endian (drop 16 bytes) in
+    ltb hi 0x7fffffffffffffffffffffffffffffff
+        || (eqb hi 0x7fffffffffffffffffffffffffffffff && leb lo 0x5d576e7357a4501ddfe92f46681b20a0)
+
+-- RFC6979 always uses 32-byte HMAC keys with SHA-256's 64-byte block.
+abbrev pub pad_step : ℕ → List ℕ → ℕ → List ℕ
+pad_step mask out byte = out ++ [ bit_xor byte mask ]
+
+abbrev pub pad : List ℕ → ℕ → List ℕ
+pad key mask =
+    foldl (pad_step mask) [] key ++ replicate 32 mask
+
+abbrev pub mac : List ℕ → List ℕ → List ℕ
+mac key msg = sha256 (pad key 0x5c ++ sha256 (pad key 0x36 ++ msg))

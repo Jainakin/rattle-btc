@@ -21,14 +21,24 @@ mod script;
 mod scriptnum;
 mod sha;
 mod sha512;
+mod sighash;
+mod taproot;
+mod transaction;
+mod wire;
 
 use digest::parent;
+use wire::{read_count, read_var_bytes, write_var_bytes};
+pub use wire::weight_and_vsize;
 pub use address::{Address, Network, decode_address, encode_address};
 pub use amount::Amount;
 pub use base58::{decode_base58check, encode_base58check};
 pub use bech32::{decode_bech32, decode_witness, encode_bech32, encode_witness};
 pub use bip32::{Xpriv, Xpub};
-pub use curve::PublicKey;
+pub use curve::{PublicKey, sign_ecdsa, sign_schnorr, verify_ecdsa, verify_schnorr};
+pub use sighash::{legacy_sighash, segwit_v0_sighash, taproot_sighash};
+pub use taproot::{tap_tweak_public, tap_tweak_secret, tapbranch_hash, tapleaf_hash, taptweak_hash,
+    verify_control_block};
+pub use transaction::{Transaction, TxIn, TxOut};
 pub use sha512::{hmac_sha512, sha512};
 pub use bounded::{read_bytes, write_bytes};
 pub use classify::{ScriptClass, classify_script};

@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Curve {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Curve use pad_step
+from native.List use length
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub curve-pad : given.curve-pad-given
+curve-pad = record {
+    loop-byte = λ now.
+        (foldl (pad_step now.args.mask) now.out now.byte-iterator ≡ foldl (pad_step now.args.mask) [] now.args.key)
+        × (length now.out + length now.byte-iterator ≡ 32);
+}

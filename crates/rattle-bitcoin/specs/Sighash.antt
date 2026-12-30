@@ -1,0 +1,77 @@
+from Prim.Native.Nat use bit_and, ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_bitcoin.specs.Hash use sha256, sha256d, tagged_hash
+from Rattle.rattle_bitcoin.specs.Outpoint use encode as outpoint
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, field, output
+from Rattle.rattle_bitcoin.types use transaction-TxIn as TxIn, transaction-TxOut as TxOut, transaction-Transaction as Tx
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length, replicate
+from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub one : Bytes
+one = 1 ∷ replicate 31 0
+
+abbrev pub ecdsa : Bytes → ℕ → ℕ → Bytes
+ecdsa body lock flag = sha256d ((body ++ little_endian 4 lock) ++ little_endian 4 flag)
+
+abbrev pub point : Bytes → TxIn → Bytes
+point bytes input = bytes ++ outpoint input.previous_output
+
+abbrev pub sequence : Bytes → TxIn → Bytes
+sequence bytes input = bytes ++ little_endian 4 input.sequence
+
+abbrev pub amount : Bytes → TxOut → Bytes
+amount bytes spent = bytes ++ little_endian 8 spent.value
+
+abbrev pub locking_script : Bytes → TxOut → Bytes
+locking_script bytes spent = field bytes spent.script_pubkey
+
+abbrev pub payment : Bytes → TxOut → Bytes
+payment bytes txout = bytes ++ output [] txout
+
+abbrev pub all : ℕ → Bool
+all mode = not (eqb mode 2) && not (eqb mode 3)
+
+-- BIP143 leaves an absent SINGLE output as 32 zero bytes.
+abbrev pub outputs_v0 : List TxOut → ℕ → ℕ → Bytes
+outputs_v0 outputs index mode =
+    cond (all mode) (sha256d (foldl payment [] outputs))
+      (cond (eqb mode 3 && ltb index (length outputs))
+        (elim (get_elem? outputs index) [
+          | some txout ↦ sha256d (output [] txout)
+          | none ↦ replicate 32 0
+        ]) (replicate 32 0))
+
+abbrev pub witness : Tx → ℕ → Bytes → ℕ → ℕ → Option Bytes
+witness tx index script value flag = elim (get_elem? tx.inputs index) [
+  | none ↦ none
+  | some input ↦
+      let mode = bit_and flag 31 in
+      let others = eqb (bit_and flag 128) 0 in
+      let prevouts = cond others (sha256d (foldl point [] tx.inputs)) (replicate 32 0) in
+      let sequences = cond (others && all mode) (sha256d (foldl sequence [] tx.inputs)) (replicate 32 0) in
+      let prefix = (little_endian 4 tx.version ++ prevouts) ++ sequences in
+      let body = field (point prefix input) script ++ little_endian 8 value in
+      let message = sequence body input ++ outputs_v0 tx.outputs index mode in
+      some (ecdsa message tx.lock_time flag)
+]
+
+-- DEFAULT has no ANYONECANPAY variant.
+abbrev pub tap_flag : ℕ → Bool
+tap_flag flag = leb flag 3 || (leb 129 flag && leb flag 131)
+
+abbrev pub spent_count : ℕ → ℕ → ℕ → Bool
+spent_count inputs spent flag = eqb spent inputs || (leb 129 flag && eqb spent 1)
+
+abbrev pub tap_output : ℕ → ℕ → ℕ → Bool
+tap_output outputs index flag = not (eqb flag 3 || eqb flag 131) || ltb index outputs
+
+abbrev pub tap_digest : Bytes → Option (Bytes × ℕ) → Bytes
+tap_digest message path =
+    let tag = [ 84, 97, 112, 83, 105, 103, 104, 97, 115, 104 ] in
+    tagged_hash tag (elim path [
+      | none ↦ message
+      | some ext ↦ ((message ++ ext.0) ++ [ 0 ]) ++ little_endian 4 ext.1
+    ])

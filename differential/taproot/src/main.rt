@@ -1,0 +1,51 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    tap_tweak_public, tapbranch_hash, tapleaf_hash, taptweak_hash, verify_control_block,
+};
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, input) = request.split_first()?;
+    match *op {
+        b'l' => {
+            let (version, script) = input.split_first()?;
+            Some(tapleaf_hash(*version, script)?.to_vec())
+        }
+        b'b' => {
+            let (left, right) = input.split_first_chunk::<32>()?;
+            Some(tapbranch_hash(*left, *right.as_array()?).to_vec())
+        }
+        b'p' => {
+            let (internal, suffix) = input.split_first_chunk::<32>()?;
+            let root = if suffix.is_empty() { None } else { Some(*suffix.as_array::<32>()?) };
+            let output = tap_tweak_public(*internal, root)?;
+            let mut response = taptweak_hash(*internal, root).to_vec();
+            response.extend_from_bytes(&output.x_only());
+            Some(response)
+        }
+        b'v' => {
+            let (output, rest) = input.split_first_chunk::<32>()?;
+            let (size, body) = rest.split_first_chunk::<2>()?;
+            let (control, script) = body.split_at_checked(u16::from_le_bytes(*size) as usize)?;
+            if verify_control_block(*output, script, control) { Some(Vec::new()) } else { None }
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // The longest fixture is a 65536-byte script with an operation and version byte.
+    let mut request = Vec::new();
+    if io::stdin().take(65539).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    if request.len() > 65538 {
+        return 2;
+    }
+    let Some(response) = convert(&request) else { return 2; };
+    match io::write_all(1, &response) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

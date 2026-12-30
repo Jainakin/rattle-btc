@@ -1,0 +1,82 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    Amount, Transaction, TxOut, decode_size, legacy_sighash, segwit_v0_sighash,
+    taproot_sighash,
+};
+
+// The adapter caps requests at 64 KiB. A field length fits in three bytes.
+fn field(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let width = if *bytes.first()? == 253 { 3 } else { 1 };
+    let (prefix, tail) = bytes.split_at_checked(width)?;
+    tail.split_at_checked(decode_size(prefix)?)
+}
+
+// A counted list of spent outputs, an optional annex and an optional
+// 36-byte tapscript extension. Keep None distinct from an empty annex.
+fn taproot(tx: &Transaction, index: usize, flag: u8, bytes: &[u8]) -> Option<[u8; 32]> {
+    let (count, mut rest) = bytes.split_first()?;
+    let mut spent = Vec::new();
+    for _i in 0..(*count as usize) {
+        let (raw, tail) = rest.split_at_checked(8)?;
+        let (script, tail) = field(tail)?;
+        spent.push(TxOut { value: Amount::decode(raw)?, script_pubkey: script.to_vec() });
+        rest = tail;
+    }
+    let (present, tail) = rest.split_first()?;
+    let (annex, path) = match *present {
+        0 => (None, tail),
+        1 => {
+            let (payload, path) = field(tail)?;
+            (Some(payload), path)
+        }
+        _ => return None,
+    };
+    let context = if path.is_empty() {
+        None
+    } else {
+        let (leaf, pos) = path.split_first_chunk::<32>()?;
+        Some((*leaf, u32::from_le_bytes(*pos.as_array::<4>()?)))
+    };
+    taproot_sighash(tx, index, spent.as_slice(), flag, annex, context)
+}
+
+fn convert(request: &[u8]) -> Option<[u8; 32]> {
+    let (op, bytes) = request.split_first()?;
+    let (input, bytes) = bytes.split_first_chunk::<4>()?;
+    let (kind, bytes) = bytes.split_first_chunk::<4>()?;
+    let (wire, fields) = field(bytes)?;
+    let tx = Transaction::decode(wire)?;
+    let index = u32::from_le_bytes(*input) as usize;
+    let flag = u32::from_le_bytes(*kind);
+    match *op {
+        b'l' => legacy_sighash(&tx, index, fields, flag),
+        b'w' => {
+            let (raw, script) = fields.split_at_checked(8)?;
+            segwit_v0_sighash(&tx, index, script, Amount::decode(raw)?, flag)
+        }
+        b't' => {
+            if flag > 255 {
+                return None;
+            }
+            taproot(&tx, index, flag as u8, fields)
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(65537).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    if request.len() > 65536 {
+        return 2;
+    }
+    let Some(output) = convert(request.as_slice()) else { return 2; };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
