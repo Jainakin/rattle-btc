@@ -402,6 +402,31 @@ and types. It does not establish descriptor sanity, compatible timelocks,
 script budgets, non-malleability or spendability. See
 [M4.T01](tasks/M4.T01.md) for proof and test coverage.
 
+## Policy compilation
+
+Call [`Policy::parse`](crates/rattle-miniscript/src/policy.rt) with a
+context and concrete policy bytes. Use `compile()` on the result to get
+a typed B fragment. `script_size()` counts serialized Script bytes and
+`print(compiled.script())` gives the Miniscript text.
+
+Use `pk` with a resolved public key, `after`, `older`, the four hashlocks,
+`TRIVIAL`, `UNSATISFIABLE`, binary `and` and `or`, and `thresh(k,...)`.
+Positive relative weights such as `9@` on an OR child break size ties.
+For example, `and(pk(A),after(144))` compiles to
+`and_v(v:pk(A),after(144))`, where A stands for a concrete key.
+The CHECKSIGVERIFY form saves a separate VERIFY opcode.
+
+The compiler rejects repeated keys, unsigned spending paths, conflicting
+lock units on a shared path and candidates outside its resource bounds.
+It searches a local set of non-malleable forms. A failed compilation does
+not imply that every possible encoding would fail. The
+[proof and test scope](tasks/M4.T02.md) describes the choices and limits.
+
+For P2WSH, `p2wsh_witness_bound()` includes the script in the wire item
+count and weight. It allows up to 73 bytes per argument. The
+[100-item policy limit](tasks/M4.T02.md#p2wsh-standardness-boundary)
+counts only satisfaction arguments. Rust 13.2.0 counts the script there too.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

@@ -81,11 +81,11 @@ atom Form.Zero _ = [ 48 ]
 atom _ _ = []
 
 abbrev pub step : Form → Bytes → Stack → Option Stack
-step f data s =
-    cond (eqb (arity f) 0) (some (s ++ [ atom f data ]))
+step f operand s =
+    cond (eqb (arity f) 0) (some (s ++ [ atom f operand ]))
       (elim (top s) [
         | none ↦ none
-        | some y ↦ cond (eqb (arity f) 1) (some (rest s ++ [ unary f data y ]))
+        | some y ↦ cond (eqb (arity f) 1) (some (rest s ++ [ unary f operand y ]))
             (elim (top (rest s)) [
               | none ↦ none
               | some x ↦ some (rest (rest s) ++ [ binary f x y ])
