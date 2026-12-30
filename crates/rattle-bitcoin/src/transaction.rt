@@ -1,0 +1,407 @@
+//! BIP144 transaction bytes. Script execution and block validity are separate checks.
+
+use crate::{
+    AbsoluteLockTime, Amount, OutPoint, Sequence, Txid, Version, Wtxid,
+    encode_compact_size, read_count, read_var_bytes, sha256d, weight_and_vsize,
+    write_var_bytes,
+};
+
+ghost { use Rattle.rattle_bitcoin.specs.Transaction as wire };
+ghost { use Rattle.rattle_bitcoin.specs.Hash as digest };
+ghost { from std.List use foldl };
+
+const MAX_BYTES: usize = 4_000_000;
+
+#[derive(Drop)]
+pub struct TxIn {
+    pub previous_output: OutPoint,
+    pub script_sig: Vec<u8>,
+    pub sequence: Sequence,
+    pub witness: Vec<Vec<u8>>,
+}
+
+#[derive(Drop)]
+pub struct TxOut {
+    pub value: Amount,
+    pub script_pubkey: Vec<u8>,
+}
+
+#[derive(Drop)]
+pub struct Transaction {
+    pub version: Version,
+    pub inputs: Vec<TxIn>,
+    pub outputs: Vec<TxOut>,
+    pub lock_time: AbsoluteLockTime,
+}
+
+fn has_witness(inputs: &[TxIn]) -> bool
+    ensures { result ≡ wire.has_witness inputs.now }
+{
+    for item in inputs {
+        if !item.witness.is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn put_count(out: &mut Vec<u8>, count: usize) -> bool
+    ensures { result ≡ true → out.new ≡ out.old ++ specs.encode count }
+{
+    if count > MAX_BYTES {
+        return false;
+    }
+    out.extend_from_bytes(encode_compact_size(count as u64).as_slice());
+    true
+}
+
+fn put_inputs(mut out: Vec<u8>, inputs: &[TxIn]) -> Option<Vec<u8>>
+    ensures { elim result [ Some b ↦ b ≡ foldl wire.input out inputs.now | None ↦ ⊤ ] }
+{
+    for item in inputs {
+        out.extend_from_bytes(&item.previous_output.encode());
+        if !write_var_bytes(&mut out, item.script_sig.as_slice()) {
+            return None;
+        }
+        out.extend_from_bytes(&item.sequence.encode());
+        if out.len() > MAX_BYTES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn put_output(out: &mut Vec<u8>, item: &TxOut) -> bool
+    ensures { result ≡ true → out.new ≡ wire.output out.old item.now }
+{
+    out.extend_from_bytes(&item.value.encode());
+    write_var_bytes(out, item.script_pubkey.as_slice())
+}
+
+fn put_outputs(mut out: Vec<u8>, outputs: &[TxOut]) -> Option<Vec<u8>>
+    ensures { elim result [ Some b ↦ b ≡ foldl wire.output out outputs.now | None ↦ ⊤ ] }
+{
+    for item in outputs {
+        if !put_output(&mut out, item) || out.len() > MAX_BYTES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn put_items(mut out: Vec<u8>, items: &[Vec<u8>]) -> Option<Vec<u8>>
+    ensures { elim result [ Some b ↦ b ≡ foldl wire.field out items.now | None ↦ ⊤ ] }
+{
+    for item in items {
+        if !write_var_bytes(&mut out, item.as_slice()) || out.len() > MAX_BYTES {
+            return None;
+        }
+    }
+    Some(out)
+}
+
+fn put_stacks(mut out: Vec<u8>, inputs: &[TxIn]) -> Option<Vec<u8>>
+    ensures { elim result [ Some b ↦ b ≡ foldl wire.stack out inputs.now | None ↦ ⊤ ] }
+{
+    for item in inputs {
+        if !put_count(&mut out, item.witness.len()) {
+            return None;
+        }
+        out = put_items(out, item.witness.as_slice())?;
+    }
+    Some(out)
+}
+
+impl TxOut {
+    /// The eight-byte amount followed by a CompactSize-prefixed scriptPubKey.
+    pub fn encode(&self) -> Option<Vec<u8>>
+        ensures bytes { elim result [ Some bytes ↦ bytes ≡ wire.output [] self.now | None ↦ ⊤ ] }
+        ensures bounded { elim result [ Some bytes ↦ length bytes ≤ 4000000 | None ↦ ⊤ ] }
+    {
+        let mut out = Vec::new();
+        if !put_output(&mut out, self) || out.len() > MAX_BYTES {
+            return None;
+        }
+        Some(out)
+    }
+}
+
+// No allocation uses an untrusted count. The minimum wire sizes include
+// the one-byte CompactSize of an empty script or an empty witness item.
+fn read_inputs(bytes: &[u8], count: usize) -> Option<(Vec<TxIn>, &[u8])>
+    ensures bounds {
+        elim result [
+          | Some pair ↦ (length pair.0 ≡ count) × (41 * count + length pair.1.now ≤ length bytes.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if count > bytes.len() / 41 {
+        return None;
+    }
+    let mut inputs = Vec::new();
+    let mut rest = bytes;
+    for _step in 0..count {
+        let (point, tail) = rest.split_first_chunk::<36>()?;
+        let (script, tail) = read_var_bytes(tail)?;
+        let (seq, tail) = tail.split_first_chunk::<4>()?;
+        inputs.push(TxIn {
+            previous_output: OutPoint::decode(point)?,
+            script_sig: script.to_vec(),
+            sequence: Sequence::decode(seq)?,
+            witness: Vec::new(),
+        });
+        rest = tail;
+    }
+    Some((inputs, rest))
+}
+
+fn read_outputs(bytes: &[u8], count: usize) -> Option<(Vec<TxOut>, &[u8])>
+    ensures bounds {
+        elim result [
+          | Some pair ↦ (length pair.0 ≡ count) × (9 * count + length pair.1.now ≤ length bytes.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if count > bytes.len() / 9 {
+        return None;
+    }
+    let mut outputs = Vec::new();
+    let mut rest = bytes;
+    for _step in 0..count {
+        let (amount, tail) = rest.split_first_chunk::<8>()?;
+        let value = Amount::decode(amount)?;
+        let (script, tail) = read_var_bytes(tail)?;
+        outputs.push(TxOut { value, script_pubkey: script.to_vec() });
+        rest = tail;
+    }
+    Some((outputs, rest))
+}
+
+fn read_stack(bytes: &[u8], count: usize) -> Option<(Vec<Vec<u8>>, &[u8])>
+    ensures bounds {
+        elim result [
+          | Some pair ↦ (length pair.0 ≡ count) × (count + length pair.1.now ≤ length bytes.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if count > bytes.len() {
+        return None;
+    }
+    let mut stack = Vec::new();
+    let mut rest = bytes;
+    for _step in 0..count {
+        let (item, tail) = read_var_bytes(rest)?;
+        stack.push(item.to_vec());
+        rest = tail;
+    }
+    Some((stack, rest))
+}
+
+fn same_wire(actual: &[u8], expected: &[u8]) -> bool
+    ensures { result ≡ true → actual.now ≡ expected.now }
+{
+    actual == expected
+}
+
+fn parse(bytes: &[u8]) -> Option<Transaction> {
+    let (version, body) = bytes.split_first_chunk::<4>()?;
+    let (prefix, tail) = body.split_first_chunk::<2>()?;
+    let [marker, flag] = *prefix;
+    // 00 00 is the legacy serialization of two empty vectors.
+    let extended = marker == 0 && flag != 0;
+    if extended && flag != 1 {
+        return None;
+    }
+    let (n, rest) = read_count(if extended { tail } else { body })?;
+    let (mut inputs, rest) = read_inputs(rest, n)?;
+    let (m, rest) = read_count(rest)?;
+    let (outputs, mut rest) = read_outputs(rest, m)?;
+    if extended {
+        for item in inputs.as_mut_slice() {
+            let (count, after) = read_count(rest)?;
+            let (stack, after) = read_stack(after, count)?;
+            item.witness = stack;
+            rest = after;
+        }
+        if !has_witness(inputs.as_slice()) {
+            return None;
+        }
+    }
+    Some(Transaction {
+        version: Version::decode(version)?,
+        inputs,
+        outputs,
+        lock_time: AbsoluteLockTime::decode(rest)?,
+    })
+}
+
+impl Transaction {
+    /// Accept one complete transaction of at most four million bytes.
+    /// Every output must fit MoneyRange. An empty witness record is invalid.
+    pub fn decode(bytes: &[u8]) -> Option<Self>
+        ensures bounded { elim result [ Some _ ↦ length bytes.now ≤ 4000000 | None ↦ ⊤ ] }
+        ensures round_trip {
+            elim result [ Some tx ↦ wire.serialize tx true ≡ bytes.now | None ↦ ⊤ ]
+        }
+    {
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        let tx = parse(bytes)?;
+        let encoded = tx.encode(true)?;
+        if !same_wire(encoded.as_slice(), bytes) {
+            return None;
+        }
+        Some(tx)
+    }
+
+    /// Omit marker, flag and stacks for txid serialization. A transaction
+    /// with outputs but no inputs has no unambiguous BIP144 representation.
+    pub fn encode(&self, with_witness: bool) -> Option<Vec<u8>>
+        ensures bytes {
+            elim result [ Some b ↦ b ≡ wire.serialize self.now with_witness | None ↦ ⊤ ]
+        }
+        ensures bounded { elim result [ Some b ↦ length b ≤ 4000000 | None ↦ ⊤ ] }
+    {
+        if self.inputs.is_empty() && !self.outputs.is_empty() {
+            return None;
+        }
+        let extended = with_witness && has_witness(self.inputs.as_slice());
+        let mut out = Vec::new();
+        out.extend_from_bytes(&self.version.encode());
+        if extended {
+            out.extend_from_bytes(&[0, 1]);
+        }
+        if !put_count(&mut out, self.inputs.len()) {
+            return None;
+        }
+        out = put_inputs(out, self.inputs.as_slice())?;
+        if !put_count(&mut out, self.outputs.len()) {
+            return None;
+        }
+        out = put_outputs(out, self.outputs.as_slice())?;
+        if extended {
+            out = put_stacks(out, self.inputs.as_slice())?;
+        }
+        out.extend_from_bytes(&self.lock_time.encode());
+        if out.len() > MAX_BYTES {
+            return None;
+        }
+        Some(out)
+    }
+
+    pub fn txid(&self) -> Option<Txid>
+        ensures digest_bytes {
+            elim result [
+              | Some id ↦ id.bytes ≡ digest.sha256d (wire.serialize self.now false)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        Some(Txid::from_internal(sha256d(self.encode(false)?.as_slice())))
+    }
+
+    pub fn wtxid(&self) -> Option<Wtxid>
+        ensures digest_bytes {
+            elim result [
+              | Some id ↦ id.bytes ≡ digest.sha256d (wire.serialize self.now true)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        Some(Wtxid::from_internal(sha256d(self.encode(true)?.as_slice())))
+    }
+
+    /// BIP141 weight units and virtual bytes, rounded up.
+    pub fn weight(&self) -> Option<(usize, usize)>
+        ensures bip141 {
+            elim result [
+              | Some pair ↦ (pair.0 ≡ 3 * length (wire.serialize self.now false)
+                                  + length (wire.serialize self.now true))
+                    × (pair.1 ≡ (pair.0 + 3) / 4)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let stripped = self.encode(false)?.len();
+        let total = self.encode(true)?.len();
+        weight_and_vsize(stripped, total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Transaction, TxIn, TxOut};
+    use crate::{AbsoluteLockTime, Amount, OutPoint, Sequence, Txid, Version};
+
+    #[test]
+    fn empty_stack_and_empty_item_are_distinct() -> u8 {
+        let Some(value) = Amount::from_sat(0) else { return 1; };
+        let mut tx = Transaction {
+            version: Version::from_consensus(0),
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            lock_time: AbsoluteLockTime::from_consensus(0),
+        };
+        let output = TxOut { value, script_pubkey: Vec::new() };
+        let Some(bytes) = output.encode() else { return 2; };
+        if bytes.as_slice() != &[0; 9] {
+            return 3;
+        }
+        tx.outputs.push(output);
+        if tx.encode(true).is_some() {
+            return 4;
+        }
+        let mut witness = Vec::new();
+        witness.push(Vec::new());
+        tx.inputs.push(TxIn {
+            previous_output: OutPoint::new(Txid::from_internal([0; 32]), 0),
+            script_sig: Vec::new(),
+            sequence: Sequence::from_consensus(0),
+            witness,
+        });
+        let mut legacy = [0; 60];
+        legacy[4] = 1;
+        legacy[46] = 1;
+        let mut full = [0; 64];
+        full[5] = 1;
+        full[6] = 1;
+        full[48] = 1;
+        full[58] = 1;
+        let Some(stripped) = tx.encode(false) else { return 5; };
+        let Some(extended) = tx.encode(true) else { return 6; };
+        if stripped.as_slice() != &legacy || extended.as_slice() != &full {
+            return 7;
+        }
+        if tx.weight() != Some((244, 61)) {
+            return 8;
+        }
+        let Some(parsed) = Transaction::decode(extended.as_slice()) else { return 9; };
+        let Some(input) = parsed.inputs.as_slice().first() else { return 10; };
+        let Some(item) = input.witness.as_slice().first() else { return 11; };
+        if !item.is_empty() || input.witness.len() != 1 {
+            return 12;
+        }
+        let Some(parsed) = Transaction::decode(stripped.as_slice()) else { return 13; };
+        let Some(input) = parsed.inputs.as_slice().first() else { return 14; };
+        if !input.witness.is_empty() || parsed.weight() != Some((240, 60)) {
+            return 15;
+        }
+        0
+    }
+
+    #[test]
+    fn reject_unknown_flags_and_trailing_data() -> u8 {
+        if Transaction::decode(&[0; 10]).is_none()
+            || Transaction::decode(&[0; 11]).is_some()
+            || Transaction::decode(&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]).is_some()
+            || Transaction::decode(&[0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0]).is_some()
+        {
+            return 1;
+        }
+        0
+    }
+}

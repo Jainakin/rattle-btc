@@ -1,0 +1,36 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::Transaction;
+
+fn report(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = request.split_first()?;
+    let tx = Transaction::decode(bytes)?;
+    if *op == b'B' {
+        let output = tx.outputs.as_slice().first()?;
+        return Some((output.script_pubkey.len() as u64).to_be_bytes().to_vec());
+    }
+    if *op != b'T' {
+        return None;
+    }
+    let mut report = tx.txid()?.to_internal().to_vec();
+    report.extend_from_bytes(&tx.wtxid()?.to_internal());
+    let (weight, vsize) = tx.weight()?;
+    report.extend_from_bytes(&(weight as u64).to_be_bytes());
+    report.extend_from_bytes(&(vsize as u64).to_be_bytes());
+    report.extend_from_bytes(tx.encode(false)?.as_slice());
+    report.extend_from_bytes(tx.encode(true)?.as_slice());
+    Some(report)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(4_000_002).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(bytes) = report(&request) else { return 2; };
+    match io::write_all(1, &bytes) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

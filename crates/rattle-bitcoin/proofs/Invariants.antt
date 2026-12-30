@@ -1,3 +1,7 @@
+pub mod Sighash
+pub mod Der
+pub mod Curve
+pub mod Transaction
 pub mod Bech32
 pub mod Sha512
 pub mod Classify
@@ -21,3 +25,7 @@ pub from Outpoint use *
 pub from Ripe use *
 pub from Script use *
 pub from Sha use *
+pub from Curve use *
+pub from Transaction use *
+pub from Der use *
+pub from Sighash use *

@@ -50,7 +50,12 @@ def check_script_execution(rpc):
     print("Bitcoin Core accepted OP_1 and rejected OP_2 in the P2SH spend check")
 
 
-def run_node(port):
+def check_scripts(rpc):
+    check_script_classes(rpc)
+    check_script_execution(rpc)
+
+
+def run_node(port, check):
     with tempfile.TemporaryDirectory() as datadir:
         common = ["-chain=regtest", "-noconf", f"-datadir={datadir}", f"-rpcport={port}"]
         server = [
@@ -92,8 +97,7 @@ def run_node(port):
                 if len(hashes) != 2 or tip["blocks"] != 2 or tip["bestblockhash"] != hashes[-1]:
                     raise RuntimeError("regtest tip does not match the two mined blocks")
 
-                check_script_classes(rpc)
-                check_script_execution(rpc)
+                check(rpc)
                 rpc("stop")
                 if node.wait(timeout=30) != 0:
                     raise RuntimeError(f"bitcoind exited with status {node.returncode}")
@@ -108,13 +112,13 @@ def run_node(port):
                         node.wait(timeout=10)
 
 
-def main():
+def main(check=check_scripts):
     for _ in range(3):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
 
-        tip = run_node(port)
+        tip = run_node(port, check)
         if tip is not None:
             print(f"Bitcoin Core 32.2 regtest verified block 2 at {tip} and stopped cleanly")
             return

@@ -1,0 +1,47 @@
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌
+from Rattle.core.specs.Sequences.Slice.Nested use rows
+from Rattle.core.specs.Traits.Cmp use is_eq, is_lt, list_eq, list_partial_cmp, nat_cmp
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_bitcoin.specs.Curve use tag
+from Rattle.rattle_bitcoin.specs.Hash use tagged_hash
+from Rattle.rattle_bitcoin.types use curve-PublicKey as PublicKey
+from native.Bool use eqb, leb
+from native.List use drop, length, take
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub leaf : ℕ → Bytes → Bytes
+leaf version script =
+    tagged_hash [ 84, 97, 112, 76, 101, 97, 102 ] ((version ∷ encode (length script)) ++ script)
+
+abbrev pub checked_leaf : ℕ → Bytes → Option Bytes
+checked_leaf version script =
+    cond (leb (length script) 33554432) (some (leaf version script)) none
+
+abbrev pub branch : Bytes → Bytes → Bytes
+branch left right =
+    let less = is_lt (list_partial_cmp (λ x y. some (nat_cmp x y)) left right) in
+    tagged_hash [ 84, 97, 112, 66, 114, 97, 110, 99, 104 ]
+      (cond less (left ++ right) (right ++ left))
+
+abbrev pub tweak : Bytes → Option Bytes → Bytes
+tweak internal root =
+    let message : Bytes = elim root [ none ↦ internal | some hash ↦ internal ++ hash ] in
+    tagged_hash [ 84, 97, 112, 84, 119, 101, 97, 107 ] message
+
+abbrev pub control_tweak : Bytes → Bytes → Bytes
+control_tweak _ [] = []
+control_tweak script (header ∷ rest) =
+    let path = drop 32 rest in
+    let count = length path / 32 in
+    let siblings = rows 32 count (take (count * 32) path) in
+    let root = foldl branch (leaf (bit_and header 254) script) siblings in
+    tweak (take 32 rest) (some root)
+
+abbrev pub matches : PublicKey → Bytes → ℕ → Bool
+matches key output header =
+    eqb (tag key.y) (2 + header % 2) && list_eq (λ x y. is_eq (nat_cmp x y)) key.x output

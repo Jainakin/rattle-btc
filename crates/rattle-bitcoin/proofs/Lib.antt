@@ -1,3 +1,5 @@
+pub mod Sighash
+pub mod Transaction
 pub mod Bech32
 pub mod Sha
 pub mod Ripe
@@ -16,7 +18,7 @@ from Prim.Native.Nat use bit_and, ℕ, ◌%◌
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.Bits use bit_and-two-pow-sub-one
 from native.Nat use div-le_self
-from native.List use length, length-eq-zero_iff, get_or-eq_default
+from native.List use take-append-drop, length, length-eq-zero_iff, get_or-eq_default
 from Rattle.rattle_bitcoin.crate.proofs.Classify use byte_at
 from std.List use List, [], reverse-reverse
 from std.Path use ◌≡◌
@@ -26,6 +28,10 @@ empty xs = (length-eq-zero_iff xs).0
 
 pub low_word : (n : ℕ) → bit_and n 65535 ≡ n % 65536
 low_word = bit_and-two-pow-sub-one 16
+
+pub ruleset wire-default_tactic = (auto, take-append-drop)
+
+pub ruleset der-default_tactic = (auto, byte_at, get_or-eq_default, empty)
 
 pub ruleset address-default_tactic = (auto, byte_at, get_or-eq_default)
 

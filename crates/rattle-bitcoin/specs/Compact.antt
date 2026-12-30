@@ -1,0 +1,12 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from native.Bool use ltb
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+
+abbrev pub encode : ℕ → List ℕ
+encode n =
+    cond (ltb n 253) [ n ]
+      (cond (ltb n 65536) (253 ∷ little_endian 2 n)
+        (cond (ltb n 4294967296) (254 ∷ little_endian 4 n)
+          (255 ∷ little_endian 8 n)))

@@ -1,0 +1,46 @@
+use std::io::{self, Read};
+use rattle_bitcoin::{PublicKey, sign_ecdsa, sign_schnorr, verify_ecdsa, verify_schnorr};
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, input) = request.split_first()?;
+    match *op {
+        b's' => {
+            let (secret, tail) = input.split_first_chunk::<32>()?;
+            let (aux, message) = tail.split_first_chunk::<32>()?;
+            Some(sign_schnorr(*secret, message, *aux)?.to_vec())
+        }
+        b'v' => {
+            let (key, tail) = input.split_first_chunk::<32>()?;
+            let (signature, message) = tail.split_first_chunk::<64>()?;
+            Some(Vec::from([verify_schnorr(*key, message, *signature) as u8]))
+        }
+        b'S' => {
+            let (secret, digest) = input.split_first_chunk::<32>()?;
+            Some(sign_ecdsa(*secret, *digest.as_array::<32>()?)?.to_vec())
+        }
+        b'V' => {
+            let (key, tail) = input.split_at_checked(33)?;
+            let (signature, digest) = tail.split_first_chunk::<64>()?;
+            let accepted = verify_ecdsa(PublicKey::parse(key)?, *digest.as_array::<32>()?, *signature);
+            Some(Vec::from([accepted as u8]))
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // A BIP340 verification request with the longest vector takes 197 bytes.
+    let mut request = Vec::new();
+    if io::stdin().take(4097).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    if request.len() > 4096 {
+        return 2;
+    }
+    let Some(output) = convert(&request) else { return 2; };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

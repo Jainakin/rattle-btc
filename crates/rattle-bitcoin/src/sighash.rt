@@ -1,0 +1,390 @@
+//! Transaction signature hashes in the byte order consumed by the signer.
+//! The caller supplies the script execution context and authenticates the UTXOs.
+
+use crate::opcodes::{OP_CODESEPARATOR, OP_PUSHDATA1, OP_PUSHDATA2, OP_PUSHDATA4};
+use crate::{
+    AbsoluteLockTime, Amount, Transaction, TxIn, TxOut, encode_compact_size, read_instruction,
+    sha256, sha256d, tagged_hash, write_var_bytes,
+};
+
+ghost { from std.List use foldl };
+ghost { use Rattle.rattle_bitcoin.specs.Sighash as sig };
+ghost { use Rattle.rattle_bitcoin.specs.Hash as hash };
+
+const NONE: u32 = 2;
+const SINGLE: u32 = 3;
+const ANYONECANPAY: u32 = 0x80;
+
+// Both ECDSA versions append all four bytes, including undefined bits.
+fn ecdsa(mut body: Vec<u8>, lock: AbsoluteLockTime, flag: u32) -> Option<[u8; 32]>
+    ensures { elim result [ Some h ↦ h ≡ sig.ecdsa body lock flag | None ↦ ⊤ ] }
+{
+    body.extend_from_bytes(&lock.encode());
+    body.extend_from_bytes(&flag.to_le_bytes());
+    if body.len() as u64 >= 1u64 << 61 {
+        return None;
+    }
+    Some(sha256d(body.as_slice()))
+}
+
+// Core serializes the length minus actual OP_CODESEPARATOR instructions.
+// On an incomplete push GetScriptOp stops after the opcode and any complete
+// length field. The unconsumed suffix still contributes to the declared size.
+fn legacy_script(code: &[u8]) -> Option<Vec<u8>> {
+    if code.len() > 33_554_432 {
+        return None;
+    }
+    let mut size = code.len();
+    let mut body = Vec::new();
+    let mut rest = code;
+    for _step in code {
+        let Some((first, payload)) = rest.split_first() else { break; };
+        let Some((op, _, tail)) = read_instruction(rest, false) else {
+            body.push(*first);
+            let width = match *first {
+                OP_PUSHDATA1 => 1,
+                OP_PUSHDATA2 => 2,
+                OP_PUSHDATA4 => 4,
+                _ => 0,
+            };
+            if let Some((header, _)) = payload.split_at_checked(width) {
+                body.extend_from_bytes(header);
+            }
+            break;
+        };
+        if op == OP_CODESEPARATOR {
+            size = size.checked_sub(1)?;
+        } else {
+            body.extend_from_bytes(rest.split_at(rest.len() - tail.len()).0);
+        }
+        rest = tail;
+    }
+    let mut bytes = encode_compact_size(size as u64);
+    bytes.extend_from_bytes(body.as_slice());
+    Some(bytes)
+}
+
+fn payments(outputs: &[TxOut]) -> Option<Vec<u8>>
+    ensures {
+        elim result [ Some bytes ↦ bytes ≡ foldl sig.payment [] outputs.now | None ↦ ⊤ ]
+    }
+{
+    let mut bytes = Vec::new();
+    for output in outputs {
+        bytes.extend_from_bytes(output.encode()?.as_slice());
+    }
+    Some(bytes)
+}
+
+/// Supply the script suffix after the last executed OP_CODESEPARATOR,
+/// with any signature pushes removed by legacy FindAndDelete. This function
+/// removes remaining separator opcodes and preserves pushed 0xab bytes.
+/// An absent input fails. SINGLE without the corresponding output returns
+/// Core's historical little-endian one, which does not commit to the transaction.
+pub fn legacy_sighash(tx: &Transaction, index: usize, script_code: &[u8], flag: u32) -> Option<[u8; 32]>
+    ensures input { elim result [ Some _ ↦ index < length tx.now.inputs | None ↦ ⊤ ] }
+    ensures single {
+        index < length tx.now.inputs → bit_and flag 31 ≡ 3 → length tx.now.outputs ≤ index
+            → result ≡ Some sig.one
+    }
+{
+    if index >= tx.inputs.len() {
+        return None;
+    }
+    let mode = flag & 31;
+    if mode == SINGLE && index >= tx.outputs.len() {
+        let mut one = [0; 32];
+        one[0] = 1;
+        return Some(one);
+    }
+    let code = legacy_script(script_code)?;
+    let alone = flag & ANYONECANPAY != 0;
+    let count = if alone { 1 } else { tx.inputs.len() };
+    let mut body = Vec::from(tx.version.encode());
+    body.extend_from_bytes(encode_compact_size(count as u64).as_slice());
+    for i in 0..count {
+        let which = if alone { index } else { i };
+        let input = tx.inputs.as_slice().get(which)?;
+        body.extend_from_bytes(&input.previous_output.encode());
+        if which == index {
+            body.extend_from_bytes(code.as_slice());
+        } else {
+            body.push(0);
+        }
+        if which != index && (mode == NONE || mode == SINGLE) {
+            body.extend_from_bytes(&[0; 4]);
+        } else {
+            body.extend_from_bytes(&input.sequence.encode());
+        }
+    }
+    if mode == NONE {
+        body.push(0);
+    } else if mode == SINGLE {
+        let outputs = index.checked_add(1)?;
+        body.extend_from_bytes(encode_compact_size(outputs as u64).as_slice());
+        for _ in 0..index {
+            body.extend_from_bytes(&u64::MAX.to_le_bytes());
+            body.push(0);
+        }
+        body.extend_from_bytes(tx.outputs.as_slice().get(index)?.encode()?.as_slice());
+    } else {
+        body.extend_from_bytes(encode_compact_size(tx.outputs.len() as u64).as_slice());
+        body.extend_from_bytes(payments(tx.outputs.as_slice())?.as_slice());
+    }
+    ecdsa(body, tx.lock_time, flag)
+}
+
+// Taproot uses one SHA-256. BIP143 hashes that digest once more.
+fn component(bytes: &[u8]) -> Option<[u8; 32]>
+    ensures { elim result [ Some h ↦ h ≡ hash.sha256 bytes.now | None ↦ ⊤ ] }
+{
+    if bytes.len() as u64 >= 1u64 << 61 {
+        return None;
+    }
+    Some(sha256(bytes))
+}
+
+fn prevouts(inputs: &[TxIn]) -> Option<[u8; 32]>
+    ensures {
+        elim result [ Some h ↦ h ≡ hash.sha256 (foldl sig.point [] inputs.now) | None ↦ ⊤ ]
+    }
+{
+    let mut bytes = Vec::new();
+    for input in inputs {
+        bytes.extend_from_bytes(&input.previous_output.encode());
+    }
+    component(bytes.as_slice())
+}
+
+fn sequences(inputs: &[TxIn]) -> Option<[u8; 32]>
+    ensures {
+        elim result [ Some h ↦ h ≡ hash.sha256 (foldl sig.sequence [] inputs.now) | None ↦ ⊤ ]
+    }
+{
+    let mut bytes = Vec::new();
+    for input in inputs {
+        bytes.extend_from_bytes(&input.sequence.encode());
+    }
+    component(bytes.as_slice())
+}
+
+fn outputs_v0(outputs: &[TxOut], index: usize, mode: u32) -> Option<[u8; 32]>
+    ensures {
+        elim result [ Some h ↦ h ≡ sig.outputs_v0 outputs.now index mode | None ↦ ⊤ ]
+    }
+{
+    if mode != NONE && mode != SINGLE {
+        return Some(sha256(&component(payments(outputs)?.as_slice())?));
+    }
+    if mode == SINGLE && index < outputs.len() {
+        let output = outputs[index].encode()?;
+        return Some(sha256(&component(output.as_slice())?));
+    }
+    Some([0; 32])
+}
+
+/// BIP143 commits to the spent amount in satoshis. Supply the raw P2PKH
+/// script for P2WPKH, or the witness script after the last executed
+/// OP_CODESEPARATOR for P2WSH. Keep later separators and signature pushes.
+/// This function adds the CompactSize prefix.
+pub fn segwit_v0_sighash(
+    tx: &Transaction, index: usize, script_code: &[u8], value: Amount, flag: u32,
+) -> Option<[u8; 32]>
+    ensures bounds {
+        elim result [
+          | Some _ ↦ (index < length tx.now.inputs) × (length script_code.now ≤ 33554432)
+          | None ↦ ⊤
+        ]
+    }
+    ensures digest {
+        elim result [
+          | Some h ↦ sig.witness tx.now index script_code.now value flag ≡ Some h
+          | None ↦ ⊤
+        ]
+    }
+{
+    let input = tx.inputs.as_slice().get(index)?;
+    let mode = flag & 31;
+    let others = flag & ANYONECANPAY == 0;
+    let points = if others { sha256(&prevouts(tx.inputs.as_slice())?) } else { [0; 32] };
+    let seqs = if others && mode != NONE && mode != SINGLE {
+        sha256(&sequences(tx.inputs.as_slice())?)
+    } else {
+        [0; 32]
+    };
+    let mut body = Vec::from(tx.version.encode());
+    body.extend_from_bytes(&points);
+    body.extend_from_bytes(&seqs);
+    body.extend_from_bytes(&input.previous_output.encode());
+    if !write_var_bytes(&mut body, script_code) {
+        return None;
+    }
+    body.extend_from_bytes(&value.encode());
+    body.extend_from_bytes(&input.sequence.encode());
+    body.extend_from_bytes(&outputs_v0(tx.outputs.as_slice(), index, mode)?);
+    ecdsa(body, tx.lock_time, flag)
+}
+
+fn amounts(spent: &[TxOut]) -> Option<[u8; 32]>
+    ensures {
+        elim result [ Some h ↦ h ≡ hash.sha256 (foldl sig.amount [] spent.now) | None ↦ ⊤ ]
+    }
+{
+    let mut bytes = Vec::new();
+    for output in spent {
+        bytes.extend_from_bytes(&output.value.encode());
+    }
+    component(bytes.as_slice())
+}
+
+fn scripts(spent: &[TxOut]) -> Option<[u8; 32]>
+    ensures {
+        elim result [ Some h ↦ h ≡ hash.sha256 (foldl sig.locking_script [] spent.now) | None ↦ ⊤ ]
+    }
+{
+    let mut bytes = Vec::new();
+    for output in spent {
+        if !write_var_bytes(&mut bytes, output.script_pubkey.as_slice()) {
+            return None;
+        }
+    }
+    component(bytes.as_slice())
+}
+
+fn tap_digest(mut message: Vec<u8>, path: Option<([u8; 32], u32)>) -> Option<[u8; 32]>
+    ensures { elim result [ Some h ↦ h ≡ sig.tap_digest message path | None ↦ ⊤ ] }
+{
+    if let Some((leaf, pos)) = path {
+        message.extend_from_bytes(&leaf);
+        message.push(0);
+        message.extend_from_bytes(&pos.to_le_bytes());
+    }
+    if message.len() as u64 >= (1u64 << 61) - 64 {
+        return None;
+    }
+    Some(tagged_hash(b"TapSighash", message.as_slice()))
+}
+
+/// BIP341 epoch zero. Supply the spent outputs in input order, or just
+/// this input's output for ANYONECANPAY. A present annex includes its
+/// 0x50 marker. For BIP342 supply the TapLeaf hash and the last executed
+/// separator's opcode position, counting from zero, or u32::MAX if absent.
+/// Use None for key path. Flag zero denotes an implicit SIGHASH_DEFAULT.
+pub fn taproot_sighash(
+    tx: &Transaction, index: usize, spent: &[TxOut], flag: u8,
+    annex: Option<&[u8]>, script_path: Option<([u8; 32], u32)>,
+) -> Option<[u8; 32]>
+    ensures inputs {
+        elim result [
+          | Some _ ↦ (index < length tx.now.inputs) × (index ≤ 4294967295)
+              × (sig.spent_count (length tx.now.inputs) (length spent.now) flag ≡ true)
+          | None ↦ ⊤
+        ]
+    }
+    ensures mode {
+        elim result [
+          | Some _ ↦ (sig.tap_flag flag ≡ true)
+              × (sig.tap_output (length tx.now.outputs) index flag ≡ true)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if flag > 3 && (flag < 0x81 || flag > 0x83) {
+        return None;
+    }
+    let alone = flag >= 0x81;
+    let single = flag == 3 || flag == 0x83;
+    if spent.len() != tx.inputs.len() && !(alone && spent.len() == 1) {
+        return None;
+    }
+    if index > 4_294_967_295 || (single && index >= tx.outputs.len()) {
+        return None;
+    }
+    let input = tx.inputs.as_slice().get(index)?;
+    let mut message = Vec::from([0u8, flag]);
+    message.extend_from_bytes(&tx.version.encode());
+    message.extend_from_bytes(&tx.lock_time.encode());
+    if !alone {
+        message.extend_from_bytes(&prevouts(tx.inputs.as_slice())?);
+        message.extend_from_bytes(&amounts(spent)?);
+        message.extend_from_bytes(&scripts(spent)?);
+        message.extend_from_bytes(&sequences(tx.inputs.as_slice())?);
+    }
+    if flag == 0 || flag == 1 || flag == 0x81 {
+        message.extend_from_bytes(&component(payments(tx.outputs.as_slice())?.as_slice())?);
+    }
+    let extension = if script_path.is_some() { 2u8 } else { 0 };
+    message.push(if annex.is_some() { extension | 1 } else { extension });
+    if alone {
+        let pos = if spent.len() == 1 { 0 } else { index };
+        let prevout = spent.get(pos)?;
+        message.extend_from_bytes(&input.previous_output.encode());
+        message.extend_from_bytes(prevout.encode()?.as_slice());
+        message.extend_from_bytes(&input.sequence.encode());
+    } else {
+        message.extend_from_bytes(&(index as u32).to_le_bytes());
+    }
+    if let Some(payload) = annex {
+        if payload.is_empty() || payload[0] != 0x50 {
+            return None;
+        }
+        let mut encoded = Vec::new();
+        if !write_var_bytes(&mut encoded, payload) {
+            return None;
+        }
+        message.extend_from_bytes(&component(encoded.as_slice())?);
+    }
+    if single {
+        let output = tx.outputs.as_slice().get(index)?.encode()?;
+        message.extend_from_bytes(&component(output.as_slice())?);
+    }
+    tap_digest(message, script_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{legacy_sighash, segwit_v0_sighash, taproot_sighash};
+    use crate::{Amount, Transaction};
+
+    #[test]
+    fn one_input_and_one_output() -> u8 {
+        // Python hashlib over the three preimages in vectors/README.md.
+        let mut wire = [0; 60];
+        wire[4] = 1;
+        wire[46] = 1;
+        let Some(tx) = Transaction::decode(&wire) else { return 1; };
+        let Some(zero) = Amount::from_sat(0) else { return 2; };
+        if legacy_sighash(&tx, 0, &[], 1) != Some([
+            0x1b, 0x81, 0x00, 0xed, 0x5a, 0x6b, 0x2b, 0x22,
+            0xd8, 0xc6, 0xc7, 0xeb, 0x0a, 0x28, 0x28, 0x6a,
+            0x2e, 0xeb, 0x1c, 0xab, 0xe7, 0x85, 0x7f, 0x24,
+            0xd4, 0xea, 0xe6, 0x09, 0x10, 0xcb, 0x72, 0x06,
+        ]) {
+            return 3;
+        }
+        if segwit_v0_sighash(&tx, 0, &[], zero, 1) != Some([
+            0x2f, 0xb8, 0x03, 0x28, 0x0e, 0x7a, 0x39, 0x88,
+            0xa8, 0xc4, 0x03, 0xbc, 0x7a, 0x74, 0x4a, 0xc1,
+            0x50, 0x52, 0x31, 0x36, 0x03, 0x42, 0x09, 0x86,
+            0xf5, 0x44, 0xab, 0x99, 0x39, 0xdf, 0x29, 0x95,
+        ]) {
+            return 4;
+        }
+        if taproot_sighash(&tx, 0, tx.outputs.as_slice(), 0, None, None) != Some([
+            0x25, 0xf5, 0x28, 0xbc, 0xd8, 0x89, 0xe9, 0xa4,
+            0xd4, 0x24, 0x0a, 0x02, 0x30, 0xa1, 0x61, 0x43,
+            0xb6, 0x79, 0xe3, 0xba, 0x2b, 0x3a, 0x67, 0x12,
+            0xc5, 0xed, 0x2a, 0x08, 0x52, 0x44, 0x1c, 0x86,
+        ]) {
+            return 5;
+        }
+        if legacy_sighash(&tx, 1, &[], 3).is_some()
+            || segwit_v0_sighash(&tx, 1, &[], zero, 3).is_some()
+            || taproot_sighash(&tx, 0, tx.outputs.as_slice(), 0x80, None, None).is_some()
+            || taproot_sighash(&tx, 0, tx.outputs.as_slice(), 0, Some(&[]), None).is_some()
+        {
+            return 6;
+        }
+        0
+    }
+}

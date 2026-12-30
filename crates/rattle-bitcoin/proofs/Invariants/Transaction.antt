@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Transaction {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌*◌, ◌+◌, ◌≤◌
+from native.List use length
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Transaction use field, has_witness, input, output, stack
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub transaction-has_witness : given.transaction-has_witness-given
+transaction-has_witness = record {
+    loop-item = λ now. has_witness now.item-iterator ≡ has_witness now.inputs.now;
+}
+
+abbrev pub transaction-put_inputs : given.transaction-put_inputs-given
+transaction-put_inputs = record {
+    loop-item = λ now.
+        foldl input now.out now.item-iterator ≡ foldl input now.args.out now.inputs.now;
+}
+
+abbrev pub transaction-put_outputs : given.transaction-put_outputs-given
+transaction-put_outputs = record {
+    loop-item = λ now.
+        foldl output now.out now.item-iterator ≡ foldl output now.args.out now.outputs.now;
+}
+
+abbrev pub transaction-put_items : given.transaction-put_items-given
+transaction-put_items = record {
+    loop-item = λ now.
+        foldl field now.out now.item-iterator ≡ foldl field now.args.out now.items.now;
+}
+
+abbrev pub transaction-put_stacks : given.transaction-put_stacks-given
+transaction-put_stacks = record {
+    loop-item = λ now.
+        foldl stack now.out now.item-iterator ≡ foldl stack now.args.out now.inputs.now;
+}
+
+abbrev pub transaction-read_inputs : given.transaction-read_inputs-given
+transaction-read_inputs = record {
+    loop-_step = λ now.
+        (length now.inputs ≡ now._step)
+        × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
+        × (41 * length now.inputs + length now.rest.now ≤ length now.args.bytes.now);
+}
+
+abbrev pub transaction-read_outputs : given.transaction-read_outputs-given
+transaction-read_outputs = record {
+    loop-_step = λ now.
+        (length now.outputs ≡ now._step)
+        × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
+        × (9 * length now.outputs + length now.rest.now ≤ length now.args.bytes.now);
+}
+
+abbrev pub transaction-read_stack : given.transaction-read_stack-given
+transaction-read_stack = record {
+    loop-_step = λ now.
+        (length now.stack ≡ now._step)
+        × (now._step ≤ now._step-end)
+        × (now._step-end ≡ now.args.count)
+        × (1 * length now.stack + length now.rest.now ≤ length now.args.bytes.now);
+}

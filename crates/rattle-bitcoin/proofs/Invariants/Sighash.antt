@@ -1,0 +1,38 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Sighash {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Sighash use amount, locking_script, payment, point, sequence
+from Rattle.rattle_bitcoin.specs.Taproot use branch
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub sighash-payments : given.sighash-payments-given
+sighash-payments = record {
+    loop-output = λ now. foldl payment now.bytes now.output-iterator ≡ foldl payment [] now.outputs.now;
+}
+
+abbrev pub sighash-prevouts : given.sighash-prevouts-given
+sighash-prevouts = record {
+    loop-input = λ now. foldl point now.bytes now.input-iterator ≡ foldl point [] now.inputs.now;
+}
+
+abbrev pub sighash-sequences : given.sighash-sequences-given
+sighash-sequences = record {
+    loop-input = λ now. foldl sequence now.bytes now.input-iterator ≡ foldl sequence [] now.inputs.now;
+}
+
+abbrev pub sighash-amounts : given.sighash-amounts-given
+sighash-amounts = record {
+    loop-output = λ now. foldl amount now.bytes now.output-iterator ≡ foldl amount [] now.spent.now;
+}
+
+abbrev pub sighash-scripts : given.sighash-scripts-given
+sighash-scripts = record {
+    loop-output = λ now. foldl locking_script now.bytes now.output-iterator ≡ foldl locking_script [] now.spent.now;
+}
+
+abbrev pub taproot-path_root : given.taproot-path_root-given
+taproot-path_root = record {
+    loop-sibling = λ now. foldl branch now.root now.sibling-iterator ≡ foldl branch now.leaf now.siblings.now;
+}

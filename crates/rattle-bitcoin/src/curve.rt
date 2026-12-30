@@ -1,7 +1,11 @@
-//! SEC1 public keys and the secp256k1 operations used by BIP32.
+//! SEC1 public keys, BIP32 tweaks, BIP340 Schnorr and compact ECDSA signatures.
 //! Variable-time research code. Use only public vectors or disposable test keys.
 
+use crate::{sha256, tagged_hash};
+
+ghost { from Rattle.core.specs.Numbers.Bits use of_big_endian };
 ghost { use Rattle.rattle_bitcoin.specs.Curve as wire };
+ghost { use Rattle.rattle_bitcoin.specs.Hash as hash };
 
 // The wire order is big-endian. Arithmetic starts at the least significant limb.
 type Words = [u64; 4];
@@ -62,12 +66,13 @@ const ONE: Field = Field { limbs: [1, 0, 0, 0] };
 const SEVEN: Field = Field { limbs: [7, 0, 0, 0] };
 
 impl Field {
-    fn parse(raw: [u8; 32]) -> Option<Self> {
-        let limbs = words(raw);
-        if !subtract(limbs, P).1 {
+    fn parse(raw: [u8; 32]) -> Option<Self>
+        ensures { elim result [ Some _ ↦ wire.coordinate raw ≡ true | None ↦ ⊤ ] }
+    {
+        if !coordinate(raw) {
             return None;
         }
-        Some(Self { limbs })
+        Some(Self { limbs: words(raw) })
     }
 
     fn plus(self, other: Field) -> Self {
@@ -176,13 +181,23 @@ impl Jacobian {
     }
 
     fn generator_multiple(scalar: [u8; 32]) -> Self {
+        Self::linear_combination(scalar, [0; 32], GX, GY)
+    }
+
+    // Compute g·G + factor·(x,y) with one sequence of doublings.
+    fn linear_combination(g: [u8; 32], factor: [u8; 32], x: Field, y: Field) -> Self {
         let mut point = INFINITY;
-        for &byte in scalar.as_slice() {
+        for i in 0..32 {
+            let left = g[i];
+            let right = factor[i];
             let mut mask = 128u8;
             for _ in 0..8 {
                 point = point.double();
-                if byte & mask != 0 {
+                if left & mask != 0 {
                     point = point.add_affine(GX, GY);
+                }
+                if right & mask != 0 {
+                    point = point.add_affine(x, y);
                 }
                 mask = mask >> 1;
             }
@@ -203,12 +218,19 @@ impl Jacobian {
     }
 }
 
-fn scalar(raw: [u8; 32], require_nonzero: bool) -> bool
-    ensures { result ≡ wire.scalar raw require_nonzero }
+fn halves(raw: [u8; 32]) -> (u128, u128)
+    ensures { (result.0 ≡ of_big_endian (take 16 raw)) × (result.1 ≡ of_big_endian (drop 16 raw)) }
 {
     let (high, low) = raw.as_slice().split_at(16);
     let hi = u128::from_be_bytes(*high.as_array::<16>().unwrap());
     let lo = u128::from_be_bytes(*low.as_array::<16>().unwrap());
+    (hi, lo)
+}
+
+fn scalar(raw: [u8; 32], require_nonzero: bool) -> bool
+    ensures { result ≡ wire.scalar raw require_nonzero }
+{
+    let (hi, lo) = halves(raw);
     (hi < 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe
         || (hi == 0xffff_ffff_ffff_ffff_ffff_ffff_ffff_fffe && lo < 0xbaae_dce6_af48_a03b_bfd2_5e8c_d036_4141))
         && (!require_nonzero || !(hi == 0 && lo == 0))
@@ -248,7 +270,8 @@ pub struct PublicKey {
 
 impl PublicKey {
     fn lift(x: [u8; 32], prefix: u8) -> Option<Self>
-        ensures { elim result [ Some key ↦ (key.x ≡ x) × (wire.tag key.y ≡ prefix) | None ↦ ⊤ ] }
+        ensures coordinate { elim result [ Some _ ↦ wire.coordinate x ≡ true | None ↦ ⊤ ] }
+        ensures parity { elim result [ Some key ↦ (key.x ≡ x) × (wire.tag key.y ≡ prefix) | None ↦ ⊤ ] }
     {
         let rhs = Field::parse(x)?.curve_rhs();
         // BIP340 lift_x. Since p ≡ 3 mod 4, try the exponent (p + 1) / 4.
@@ -293,7 +316,8 @@ impl PublicKey {
 
     /// Lift an x-only public key to the point with even y.
     pub fn from_x_only(x: [u8; 32]) -> Option<Self>
-        ensures { elim result [ Some key ↦ (key.x ≡ x) × (wire.tag key.y ≡ 2) | None ↦ ⊤ ] }
+        ensures coordinate { elim result [ Some _ ↦ wire.coordinate x ≡ true | None ↦ ⊤ ] }
+        ensures parity { elim result [ Some key ↦ (key.x ≡ x) × (wire.tag key.y ≡ 2) | None ↦ ⊤ ] }
     {
         Self::lift(x, 2)
     }
@@ -349,9 +373,290 @@ impl PublicKey {
     }
 }
 
+// Keep operations modulo n separate from field arithmetic modulo p.
+#[derive(Clone, Copy)]
+struct Scalar {
+    limbs: Words,
+}
+
+impl Scalar {
+    fn reduced(raw: [u8; 32]) -> Self {
+        Self { limbs: reduce((words(raw), false), N) }
+    }
+
+    fn plus(self, other: Scalar) -> Self {
+        Self { limbs: reduce(add(self.limbs, other.limbs), N) }
+    }
+
+    fn negate(self) -> Self {
+        Self { limbs: reduce((subtract(N, self.limbs).0, false), N) }
+    }
+
+    fn times(self, other: Scalar) -> Self {
+        let mut result = Self { limbs: [0; 4] };
+        let mut multiple = self;
+        for &limb in other.limbs.as_slice() {
+            let mut bits = limb;
+            for _ in 0..64 {
+                if bits & 1 != 0 {
+                    result = result.plus(multiple);
+                }
+                bits = bits >> 1;
+                multiple = multiple.plus(multiple);
+            }
+        }
+        result
+    }
+
+    // Fermat inversion in the prime-order scalar field. Callers reject zero.
+    fn inverse(self) -> Self {
+        let exponent = subtract(N, [2, 0, 0, 0]).0;
+        let mut result = Self { limbs: [1, 0, 0, 0] };
+        let mut power = self;
+        for &limb in exponent.as_slice() {
+            let mut bits = limb;
+            for _ in 0..64 {
+                if bits & 1 != 0 {
+                    result = result.times(power);
+                }
+                bits = bits >> 1;
+                power = power.times(power);
+            }
+        }
+        result
+    }
+}
+
+pub(crate) fn negate_secret(secret: [u8; 32]) -> Option<[u8; 32]>
+    ensures {
+        elim result [
+          | Some key ↦ (wire.scalar secret true ≡ true) × (wire.scalar key true ≡ true)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if !scalar(secret, true) {
+        return None;
+    }
+    let key = bytes(Scalar::reduced(secret).negate().limbs);
+    if !scalar(key, true) {
+        return None;
+    }
+    Some(key)
+}
+
+fn coordinate(raw: [u8; 32]) -> bool
+    ensures { result ≡ wire.coordinate raw }
+{
+    let (hi, lo) = halves(raw);
+    hi < u128::MAX || lo < 0xffff_ffff_ffff_ffff_ffff_fffe_ffff_fc2f
+}
+
+fn low_s(raw: [u8; 32]) -> bool
+    ensures { result ≡ wire.low_s raw }
+{
+    let (hi, lo) = halves(raw);
+    hi < 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff
+        || (hi == 0x7fff_ffff_ffff_ffff_ffff_ffff_ffff_ffff && lo <= 0x5d57_6e73_57a4_501d_dfe9_2f46_681b_20a0)
+}
+
+fn compact(r: [u8; 32], s: [u8; 32]) -> [u8; 64]
+    ensures { (result ≡ r ++ s) × (take 32 result ≡ r) × (drop 32 result ≡ s) }
+{
+    let mut signature = [0; 64];
+    let (left, right) = signature.as_mut_slice().split_at_mut(32);
+    left.copy_from_slice(&r);
+    right.copy_from_slice(&s);
+    signature
+}
+
+fn split_signature(signature: [u8; 64]) -> ([u8; 32], [u8; 32])
+    ensures { (result.0 ≡ take 32 signature) × (result.1 ≡ drop 32 signature) }
+{
+    let (left, right) = signature.as_slice().split_at(32);
+    (*left.as_array::<32>().unwrap(), *right.as_array::<32>().unwrap())
+}
+
+fn combine(g: Scalar, key: PublicKey, factor: Scalar) -> Option<PublicKey> {
+    let x = Field { limbs: words(key.x) };
+    let y = Field { limbs: words(key.y) };
+    Jacobian::linear_combination(bytes(g.limbs), bytes(factor.limbs), x, y).affine()
+}
+
+// Two tag digests and two 32-byte arguments precede the arbitrary-length message.
+const MESSAGE_LIMIT: u64 = (1u64 << 61) - 128;
+
+fn schnorr_hash(tag: &[u8], first: [u8; 32], key: [u8; 32], message: &[u8]) -> [u8; 32]
+    requires tag_size { length tag.now < 2 ^ 61 }
+    requires message_size { 128 + length message.now < 2 ^ 61 }
+    ensures { result ≡ hash.tagged_hash tag.now ((first ++ key) ++ message.now) }
+{
+    let mut input = Vec::new();
+    input.extend_from_bytes(&first);
+    input.extend_from_bytes(&key);
+    input.extend_from_bytes(message);
+    tagged_hash(tag, input.as_slice())
+}
+
+/// Verify a BIP340 signature for an x-only key and the exact message bytes.
+pub fn verify_schnorr(key: [u8; 32], message: &[u8], signature: [u8; 64]) -> bool
+    ensures accepted {
+        result ≡ true → (128 + length message.now < 2 ^ 61)
+            × (wire.coordinate key ≡ true)
+            × (wire.coordinate (take 32 signature) ≡ true)
+            × (wire.scalar (drop 32 signature) false ≡ true)
+    }
+{
+    let (r, s) = split_signature(signature);
+    if message.len() as u64 >= MESSAGE_LIMIT || !coordinate(r) || !scalar(s, false) {
+        return false;
+    }
+    let Some(point) = PublicKey::from_x_only(key) else { return false; };
+    let e = Scalar::reduced(schnorr_hash(b"BIP0340/challenge", r, key, message));
+    let Some(nonce) = combine(Scalar::reduced(s), point, e.negate()) else { return false; };
+    tag(nonce.y) == 2 && nonce.x == r
+}
+
+/// BIP340 signing with explicit auxiliary randomness. Variable time, for test keys only.
+pub fn sign_schnorr(secret: [u8; 32], message: &[u8], aux: [u8; 32]) -> Option<[u8; 64]>
+    ensures bounds {
+        elim result [
+          | Some sig ↦ (wire.scalar secret true ≡ true) × (128 + length message.now < 2 ^ 61)
+            × (wire.coordinate (take 32 sig) ≡ true) × (wire.scalar (drop 32 sig) false ≡ true)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if message.len() as u64 >= MESSAGE_LIMIT {
+        return None;
+    }
+    let key = PublicKey::from_secret(secret)?;
+    let d = if tag(key.y) == 2 { secret } else { negate_secret(secret)? };
+    let mask = tagged_hash(b"BIP0340/aux", &aux);
+    let mut t = [0; 32];
+    for i in 0..32 {
+        t[i] = d[i] ^ mask[i];
+    }
+    let k0 = Scalar::reduced(schnorr_hash(b"BIP0340/nonce", t, key.x, message));
+    let nonce = PublicKey::from_secret(bytes(k0.limbs))?;
+    let k = if tag(nonce.y) == 2 { k0 } else { k0.negate() };
+    let e = Scalar::reduced(schnorr_hash(b"BIP0340/challenge", nonce.x, key.x, message));
+    let s = k.plus(e.times(Scalar::reduced(d)));
+    let signature = compact(nonce.x, bytes(s.limbs));
+    if !verify_schnorr(key.x, message, signature) {
+        return None;
+    }
+    Some(signature)
+}
+
+/// ECDSA over a 32-byte digest and compact r || s. Bitcoin's low-S policy is separate.
+pub fn verify_ecdsa(key: PublicKey, digest: [u8; 32], signature: [u8; 64]) -> bool
+    ensures accepted {
+        result ≡ true → (wire.scalar (take 32 signature) true ≡ true)
+            × (wire.scalar (drop 32 signature) true ≡ true)
+    }
+{
+    let (r, s) = split_signature(signature);
+    if !scalar(r, true) || !scalar(s, true) {
+        return false;
+    }
+    let inverse = Scalar::reduced(s).inverse();
+    let u = Scalar::reduced(digest).times(inverse);
+    let v = Scalar::reduced(r).times(inverse);
+    let Some(nonce) = combine(u, key, v) else { return false; };
+    bytes(Scalar::reduced(nonce.x).limbs) == r
+}
+
+fn pad(key: [u8; 32], mask: u8) -> Vec<u8>
+    ensures bytes { result ≡ wire.pad key mask }
+    ensures size { length result ≡ 64 }
+{
+    let mut out = Vec::new();
+    for &byte in key.as_slice() {
+        out.push(byte ^ mask);
+    }
+    out.extend_from_bytes(&[mask; 32]);
+    out
+}
+
+fn hmac_sha256(key: [u8; 32], message: &[u8]) -> [u8; 32]
+    requires { length message.now ≤ 97 }
+    ensures { result ≡ wire.mac key message.now }
+{
+    let mut inner = pad(key, 0x36);
+    inner.extend_from_bytes(message);
+    let mut outer = pad(key, 0x5c);
+    outer.extend_from_bytes(&sha256(inner.as_slice()));
+    sha256(outer.as_slice())
+}
+
+// RFC6979 §3.2. The seed is int2octets(x) || bits2octets(h1), empty on rejection.
+fn update(k: [u8; 32], v: [u8; 32], step: u8, seed: &[u8]) -> ([u8; 32], [u8; 32])
+    requires { length seed.now ≤ 64 }
+    ensures {
+        (result.0 ≡ wire.mac k ((v ++ [ step ]) ++ seed.now))
+        × (result.1 ≡ wire.mac result.0 v)
+    }
+{
+    let mut input = Vec::new();
+    input.extend_from_bytes(&v);
+    input.push(step);
+    input.extend_from_bytes(seed);
+    let next = hmac_sha256(k, input.as_slice());
+    (next, hmac_sha256(next, &v))
+}
+
+fn ecdsa_candidate(secret: [u8; 32], z: Scalar, nonce: [u8; 32]) -> Option<[u8; 64]>
+    ensures { elim result [ Some sig ↦ wire.low_s (drop 32 sig) ≡ true | None ↦ ⊤ ] }
+{
+    let point = PublicKey::from_secret(nonce)?;
+    let r = Scalar::reduced(point.x);
+    let sum = z.plus(r.times(Scalar::reduced(secret)));
+    let s = Scalar::reduced(nonce).inverse().times(sum);
+    let other = s.negate();
+    let low = if subtract(s.limbs, other.limbs).1 { s } else { other };
+    let first = bytes(r.limbs);
+    let second = bytes(low.limbs);
+    if !scalar(first, true) || !scalar(second, true) || !low_s(second) {
+        return None;
+    }
+    Some(compact(first, second))
+}
+
+/// Deterministic RFC6979 with HMAC-SHA256 and low S. No low-R grinding.
+/// Variable time, for test keys only. Return None if 256 attempts all fail.
+pub fn sign_ecdsa(secret: [u8; 32], digest: [u8; 32]) -> Option<[u8; 64]>
+    ensures bounds {
+        elim result [
+          | Some sig ↦ (wire.scalar secret true ≡ true) × (wire.scalar (take 32 sig) true ≡ true)
+            × (wire.scalar (drop 32 sig) true ≡ true) × (wire.low_s (drop 32 sig) ≡ true)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let key = PublicKey::from_secret(secret)?;
+    let z = Scalar::reduced(digest);
+    let seed = compact(secret, bytes(z.limbs));
+    let (k0, v0) = update([0; 32], [1; 32], 0, &seed);
+    let (mut k, mut v) = update(k0, v0, 1, &seed);
+    for _ in 0..256 {
+        v = hmac_sha256(k, &v);
+        if let Some(signature) = ecdsa_candidate(secret, z, v) {
+            if !verify_ecdsa(key, digest, signature) {
+                return None;
+            }
+            return Some(signature);
+        }
+        let (next_k, next_v) = update(k, v, 0, &[]);
+        k = next_k;
+        v = next_v;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PublicKey, add_secret_tweak};
+    use super::{PublicKey, add_secret_tweak, sign_ecdsa, sign_schnorr, verify_ecdsa, verify_schnorr};
 
     // BIP340's generator G and group order n.
     const GENERATOR: [u8; 65] = [
@@ -449,6 +754,60 @@ mod tests {
         two[31] = 2;
         if g.add_tweak(one) != PublicKey::from_secret(two) || g.add_tweak(one).is_none() {
             return 6;
+        }
+        0
+    }
+
+    #[test]
+    fn bip340_sign_and_verify() -> u8 {
+        let mut three = [0; 32];
+        three[31] = 3;
+        let signature = [
+            0xe9, 0x07, 0x83, 0x1f, 0x80, 0x84, 0x8d, 0x10, 0x69, 0xa5, 0x37, 0x1b, 0x40, 0x24, 0x10, 0x36,
+            0x4b, 0xdf, 0x1c, 0x5f, 0x83, 0x07, 0xb0, 0x08, 0x4c, 0x55, 0xf1, 0xce, 0x2d, 0xca, 0x82, 0x15,
+            0x25, 0xf6, 0x6a, 0x4a, 0x85, 0xea, 0x8b, 0x71, 0xe4, 0x82, 0xa7, 0x4f, 0x38, 0x2d, 0x2c, 0xe5,
+            0xeb, 0xee, 0xe8, 0xfd, 0xb2, 0x17, 0x2f, 0x47, 0x7d, 0xf4, 0x90, 0x0d, 0x31, 0x05, 0x36, 0xc0,
+        ];
+        let Some(point) = PublicKey::from_secret(three) else { return 1; };
+        if sign_schnorr(three, &[0; 32], [0; 32]) != Some(signature)
+            || !verify_schnorr(point.x_only(), &[0; 32], signature)
+        {
+            return 2;
+        }
+        if verify_schnorr(point.x_only(), &[], signature) || sign_schnorr(ORDER, &[], [0; 32]).is_some() {
+            return 3;
+        }
+        0
+    }
+
+    // BIP143 native P2WPKH.
+    #[test]
+    fn bip143_sign_and_verify() -> u8 {
+        let secret = [
+            0x61, 0x9c, 0x33, 0x50, 0x25, 0xc7, 0xf4, 0x01, 0x2e, 0x55, 0x6c, 0x2a, 0x58, 0xb2, 0x50, 0x6e,
+            0x30, 0xb8, 0x51, 0x1b, 0x53, 0xad, 0xe9, 0x5e, 0xa3, 0x16, 0xfd, 0x8c, 0x32, 0x86, 0xfe, 0xb9,
+        ];
+        let public = [
+            0x02, 0x54, 0x76, 0xc2, 0xe8, 0x31, 0x88, 0x36, 0x8d, 0xa1, 0xff, 0x3e, 0x29, 0x2e, 0x7a, 0xca,
+            0xfc, 0xdb, 0x35, 0x66, 0xbb, 0x0a, 0xd2, 0x53, 0xf6, 0x2f, 0xc7, 0x0f, 0x07, 0xae, 0xee, 0x63,
+            0x57,
+        ];
+        let digest = [
+            0xc3, 0x7a, 0xf3, 0x11, 0x16, 0xd1, 0xb2, 0x7c, 0xaf, 0x68, 0xaa, 0xe9, 0xe3, 0xac, 0x82, 0xf1,
+            0x47, 0x79, 0x29, 0x01, 0x4d, 0x5b, 0x91, 0x76, 0x57, 0xd0, 0xeb, 0x49, 0x47, 0x8c, 0xb6, 0x70,
+        ];
+        let signature = [
+            0x36, 0x09, 0xe1, 0x7b, 0x84, 0xf6, 0xa7, 0xd3, 0x0c, 0x80, 0xbf, 0xa6, 0x10, 0xb5, 0xb4, 0x54,
+            0x2f, 0x32, 0xa8, 0xa0, 0xd5, 0x44, 0x7a, 0x12, 0xfb, 0x13, 0x66, 0xd7, 0xf0, 0x1c, 0xc4, 0x4a,
+            0x57, 0x3a, 0x95, 0x4c, 0x45, 0x18, 0x33, 0x15, 0x61, 0x40, 0x6f, 0x90, 0x30, 0x0e, 0x8f, 0x33,
+            0x58, 0xf5, 0x19, 0x28, 0xd4, 0x3c, 0x21, 0x2a, 0x8c, 0xae, 0xd0, 0x2d, 0xe6, 0x7e, 0xeb, 0xee,
+        ];
+        let Some(point) = PublicKey::parse(&public) else { return 1; };
+        if sign_ecdsa(secret, digest) != Some(signature) || !verify_ecdsa(point, digest, signature) {
+            return 2;
+        }
+        if verify_ecdsa(point, [0; 32], signature) || sign_ecdsa([0; 32], digest).is_some() {
+            return 3;
         }
         0
     }

@@ -318,3 +318,211 @@ and HMAC cases 1 and 6 in [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231).
 
 [wallet]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json
 [params]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp
+
+## Transactions
+
+The [Rust tests](../differential/tests/transaction.rs) use six Bitcoin Core
+fixtures under the [MIT license](compact-size/COPYING). Each file contains
+the decoded transaction hex from the cited line. The files omit the
+previous outputs, Script flags and JSON delimiters.
+
+| File | Core source | Expected result |
+|---|---|---|
+| [legacy.bin](transaction/legacy.bin) | [tx_valid.json line 13][tx-valid-legacy] | 158 bytes with no witness |
+| [p2wpkh.bin](transaction/p2wpkh.bin) | [tx_valid.json line 332][tx-valid-p2wpkh] | 85 stripped bytes, 195 total bytes, 450 weight units, 113 virtual bytes |
+| [mixed.bin](transaction/mixed.bin) | [tx_valid.json line 351][tx-valid-mixed] | 224 stripped bytes, 337 total bytes, 1,009 weight units, 253 virtual bytes |
+| [no-outputs.bin](transaction/no-outputs.bin) | [tx_invalid.json line 36][tx-no-outputs] | Decode 160 bytes. Core rejects the transaction during validation. |
+| [negative.bin](transaction/negative.bin) | [tx_invalid.json line 40][tx-negative] | Reject an output of -1 satoshi |
+| [above-maximum.bin](transaction/above-maximum.bin) | [tx_invalid.json line 44][tx-maximum] | Reject an output of 2,100,000,000,000,001 satoshis |
+
+For [BIP141 transaction IDs][tx-ids], the tests remove bytes 4 and 5
+and all witness stacks. The stacks start at byte 83 for P2WPKH and byte
+222 for the mixed case. Each ends before the last four lock time bytes.
+Offsets start at zero. The tests compare SHA-256d in internal byte order
+and apply [BIP141 rounding][tx-weight]. BIP141 and [BIP144][tx-wire]
+are in the public domain.
+
+Generated cases use the pinned rust-bitcoin [CompactSize codec][rust]
+and `bitcoin_hashes`. They vary input, output and witness counts, script
+and item lengths, flags, truncation and trailing bytes. Two complete
+transactions test the local wire limit of 4,000,000 bytes and one byte over.
+The parser checks individual amounts. It leaves block weight and the sum
+of all outputs to validation.
+
+[tx-valid-legacy]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/tx_valid.json#L13
+[tx-valid-p2wpkh]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/tx_valid.json#L332
+[tx-valid-mixed]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/tx_valid.json#L351
+[tx-no-outputs]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/tx_invalid.json#L36
+[tx-negative]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/tx_invalid.json#L40
+[tx-maximum]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/tx_invalid.json#L44
+[tx-ids]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0141.mediawiki#L39-L59
+[tx-weight]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0141.mediawiki#L138-L146
+[tx-wire]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0144.mediawiki#L21-L88
+
+## Transaction signature hashes
+
+[The Rust tests](../differential/tests/sighash.rs) pass decoded hex bytes to
+[the Rattle binary](../differential/sighash/src/main.rt). Indices, hash types
+and satoshis in the CSV files use decimal. The binary returns 32 digest bytes
+in signing order.
+
+- [legacy.csv](sighash/legacy.csv) keeps the five fields of all 500
+  [Bitcoin Core rows](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/sighash.json#L3-L502)
+  in order under Core's [MIT license](compact-size/COPYING). The test
+  preserves the signed hash type's 32 bits and reverses the display hash
+  to undo [GetHex](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/sighash_tests.cpp#L164-L209).
+- [bip143.csv](sighash/bip143.csv) covers the 14 signature hashes in the
+  [public domain BIP143 examples](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L139-L612).
+  Each row uses the example's unsigned transaction, except the last row
+  uses the witness transaction on line 601. Match the preimage's outpoint
+  to the input index, strip the scriptCode length, and decode the amount
+  and hash type as little-endian integers. Expected hashes come from lines
+  187, 247, 306, 314, 364, 374, 451, 467, 483, 499, 515, 531, 583 and 605.
+- [bip341.csv](sighash/bip341.csv) uses all seven `keyPathSpending` cases
+  from the [BIP341 wallet vectors](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json#L224-L438)
+  under the [BSD 3-Clause license](BIP-NOTICES). Each row has `rawUnsignedTx`,
+  the CompactSize count and serialized `utxosSpent` in input order,
+  `txinIndex`, `hashType` and `intermediary.sigHash`.
+
+The generated cases hash explicit preimages with `bitcoin_hashes`. They
+cover [Core's incomplete pushes](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.cpp#L361-L407),
+[legacy separators](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L1281-L1303),
+[missing SINGLE outputs](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L1614-L1689),
+[annexes](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L91-L129)
+and [tapscript extensions](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0342.mediawiki#L106-L117).
+
+The Rattle unit test hashes input zero of a 60-byte transaction with bytes
+4 and 46 set to one and all others zero. It spends a zero-satoshi output
+with an empty script. Python `hashlib` gives the expected hashes below,
+where `Z(n)` means n zero bytes, `H` is SHA-256, `D` is double SHA-256,
+`F` is `01000000` in hex and `T` is `H("TapSighash")` over ASCII.
+
+- Legacy uses `D(tx || F)`.
+- BIP143 uses `D(Z(4) || D(Z(36)) || D(Z(4)) || Z(49) || D(Z(9)) || Z(4) || F)`.
+- BIP341 uses `H(T || T || Z(10) || H(Z(36)) || H(Z(8)) || H(Z(1)) || H(Z(4)) || H(Z(9)) || Z(5))`.
+
+## Signatures
+
+The [Rust comparisons](../differential/tests/signatures.rs) and
+[Rattle tests](../crates/rattle-bitcoin/src/curve.rt) use public test
+inputs from bitcoin/bips commit `3410119719cea7e2f5703393719aa7e907b9da4c`.
+The process reads keys from stdin and omits requests and replies from
+failure messages.
+
+- [bip340.csv](signatures/bip340.csv) retains columns 1 through 7 of
+  [all 19 BIP340 cases][sig340] under [CC0-1.0][sig340-license].
+  We removed the comments and normalized line endings to LF. All 19
+  verdicts and eight signing results must match. Cases 15 through 18
+  cover messages of 0, 1, 17 and 100 bytes. The Rattle test uses case 0.
+- [bip143.csv](signatures/bip143.csv) uses the [public domain][sig143-pd]
+  BIP143 [native P2WPKH][sig143-a], [nested P2WPKH][sig143-b],
+  [native P2WSH][sig143-c], [SINGLE with ANYONECANPAY][sig143-d],
+  [nested P2WSH][sig143-e] and [preselected signature][sig143-f] examples.
+  The first column identifies the source line of the digest. We removed
+  the sighash byte and DER headers and wrote each unsigned integer in
+  32 big-endian bytes. The first 12 rows test exact [RFC6979][sig6979]
+  signatures with low S. The last row tests verification of a valid
+  high-S signature with no published signing key. [Core][sigcore]
+  accepts both forms before policy checks. The Rattle test uses row 1.
+- Local mutations append a byte to a Schnorr message or flip a bit in
+  a digest or signature. Boundary cases replace ECDSA scalars and signing
+  inputs with zero, the curve order or 32 bytes of `ff`. Other cases
+  truncate inputs or append an extra byte to a fixed-size request.
+
+[sig340]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340/test-vectors.csv#L1-L20
+[sig340-license]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340.mediawiki#L286-L291
+[sig143-pd]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L633-L635
+[sig143-a]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L157-L188
+[sig143-b]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L217-L248
+[sig143-c]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L306-L317
+[sig143-d]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L364-L377
+[sig143-e]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L451-L534
+[sig143-f]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L583-L585
+[sig6979]: https://www.rfc-editor.org/rfc/rfc6979.html#section-3.2
+[sigcore]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/pubkey.cpp#L283-L297
+
+## Taproot commitments
+
+[Key tweaks](taproot/keys.csv) and [script paths](taproot/paths.csv)
+come from the [BIP341 wallet vectors][taproot-wallet] at bitcoin/bips
+commit `3410119719cea7e2f5703393719aa7e907b9da4c` under
+[BSD-3-Clause](BIP-NOTICES). The seven key rows retain the internal key,
+Merkle root, tweak and output key in wire order. A blank root means no
+script tree. For each of the twelve leaves, its ID indexes the leaf hash
+and control block arrays. The path rows keep the output key, decimal leaf
+version, script, hash and control block. All byte fields use hex.
+
+The [Rust tests](../differential/tests/taproot.rs) use rust-bitcoin for
+CompactSize and SHA-256. They check lexicographic ordering, equal siblings,
+script length boundaries and [BIP341 control blocks][taproot-validation].
+Changes to parity, version, internal key, path, script, output key or
+control block alignment must fail.
+
+For the depth tests, Python computed the tagged hashes with `hashlib` and
+used affine point addition with [BIP340 parameters][curve-params] and the
+[BIP341 tweak rules][taproot-tweaks]. Both paths start with internal point
+`G`, version `0xc0` and script `51`. Sibling `i` repeats byte `i` 32 times,
+starting at zero. The output keys commit to 128 and 129 siblings respectively.
+Only the first depth is valid. The same calculation supplied the compressed
+public outputs for the [Rattle tests](../crates/rattle-bitcoin/src/taproot.rt)
+with internal points `G` and `6G`. These cover even and odd y, an absent
+root and a root of 32 zero bytes.
+
+[taproot-wallet]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json#L3-L223
+[taproot-validation]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L61-L80
+[taproot-tweaks]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L175-L200
+
+## Strict DER
+
+[core.txt](der/core.txt) records the result of the pinned
+[Bitcoin Core signature encoding check][der-core] and the input hex.
+A dash denotes empty input. We extracted the unmodified function into a
+C++ program and called it on 286 distinct byte strings. It accepted 158
+and rejected 128. These synthetic inputs include the trailing hash type.
+
+- Start with two zero integers and with two sign-padded 32-byte integers.
+  Truncate at every byte, flip bit 0 or 7 of each byte, or append a zero.
+- Pair the integer 1 with an empty, negative, padded or oversized integer
+  in each position. Vary the final hash type independently.
+- [The Rust tests](../differential/tests/der.rs) separately check the
+  [empty Script exception][der-empty], conversion to two 32-byte words,
+  and every possible number of leading zeros. For each [BIP143 public
+  signature](signatures/bip143.csv), wrap the compact integers in DER and
+  use an explicit matching hash type byte with the published digest.
+  Changing the digest or the expected byte must fail.
+
+[BIP66][der-bip] specifies structural validity. The curve layer checks
+scalar values. The project implements the codec directly from the rules.
+The [Core license](compact-size/COPYING) covers the reference source.
+
+[der-core]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L118-L177
+[der-empty]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L211-L223
+[der-bip]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0066.mediawiki
+
+## Signed regtest spends
+
+[The spend test](../tests/regtest/spends.py) gives Bitcoin Core 32.2 the
+compressed [BIP340 generator][spend-g]. Prefix the x coordinate with
+`02` because the y coordinate is even. BIP340 uses BSD-2-Clause.
+Core mines a separate coinbase for each of `pkh(G)`, `wpkh(G)` and
+`tr(G)` on a fresh offline chain. It mines 100 more blocks for
+[coinbase maturity][spend-maturity].
+
+[The Rattle binary](../differential/spend/src/main.rt) receives only the
+case and the display-order transaction ID. It spends output zero using
+public test scalar 1. Each payment returns the 50 BTC subsidy to the same
+script less 1,000 sat. The ECDSA spends use `SIGHASH_ALL` and the
+[public domain BIP143 scriptCode][spend-wpkh] for P2WPKH. The
+[BIP341 key path][spend-tr] uses no script tree, zero auxiliary bytes
+and `SIGHASH_DEFAULT`. BIP341 uses [BSD-3-Clause](BIP-NOTICES).
+
+Core must decode the payment, accept the original and reject the spend
+after the test flips the low bit of `s`. The test uses
+`testmempoolaccept` and checks that the mempool stays empty.
+[Core's signature checks][spend-checks] use the [MIT license](compact-size/COPYING).
+
+[spend-g]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340.mediawiki#L103
+[spend-maturity]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/tx_verify.cpp#L181-L191
+[spend-wpkh]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L50
+[spend-tr]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L250-L262
+[spend-checks]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L1710-L1760

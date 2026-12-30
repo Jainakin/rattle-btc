@@ -1,0 +1,115 @@
+//! Length-prefixed fields shared by transactions, signature messages and TapLeaf.
+
+use crate::{decode_compact_size, encode_compact_size};
+
+/// Return BIP141 weight and virtual bytes for serialized lengths. A block
+/// weight check is separate from the upper bound on transaction bytes.
+pub fn weight_and_vsize(stripped: usize, total: usize) -> Option<(usize, usize)>
+    ensures weight {
+        elim result [
+          | None ↦ (total < stripped) ⊎ (4000000 < total)
+          | Some pair ↦ (stripped ≤ total) × (total ≤ 4000000)
+            × (pair.0 ≡ 3 * stripped + total) × (pair.1 ≡ (pair.0 + 3) / 4)
+        ]
+    }
+{
+    if stripped > total || total > 4_000_000 {
+        return None;
+    }
+    let weight = 3 * stripped + total;
+    Some((weight, (weight + 3) / 4))
+}
+
+pub(crate) fn read_count(bytes: &[u8]) -> Option<(usize, &[u8])>
+    ensures canonical {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ (pair.0 ≤ 33554432) × (length pair.1.now < length bytes.now)
+              × (bytes.now ≡ specs.encode pair.0 ++ pair.1.now)
+        ]
+    }
+{
+    let (first, _) = bytes.split_first()?;
+    let width = match *first {
+        253 => 3,
+        254 => 5,
+        255 => 9,
+        _ => 1,
+    };
+    let (prefix, rest) = bytes.split_at_checked(width)?;
+    let count = decode_compact_size(prefix)?;
+    if count > 33_554_432 {
+        return None;
+    }
+    Some((count as usize, rest))
+}
+
+pub(crate) fn read_var_bytes(bytes: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures canonical {
+        elim result [
+          | None ↦ ⊤
+          | Some pair ↦ (length pair.0.now ≤ 33554432)
+              × (length pair.0.now + length pair.1.now < length bytes.now)
+              × (bytes.now ≡ specs.encode (length pair.0.now) ++ (pair.0.now ++ pair.1.now))
+        ]
+    }
+{
+    let (count, tail) = read_count(bytes)?;
+    tail.split_at_checked(count)
+}
+
+pub(crate) fn write_var_bytes(out: &mut Vec<u8>, bytes: &[u8]) -> bool
+    ensures limit { result ≡ leb (length bytes.now) 33554432 }
+    ensures appended {
+        result ≡ true → (out.new ≡ (out.old ++ specs.encode (length bytes.now)) ++ bytes.now)
+            × (length bytes.now ≤ 33554432)
+    }
+    ensures size { result ≡ true → length out.new ≤ length out.old + 9 + length bytes.now }
+    ensures failure { result ≡ false → out.new ≡ out.old }
+{
+    if bytes.len() > 33_554_432 {
+        return false;
+    }
+    out.extend_from_bytes(encode_compact_size(bytes.len() as u64).as_slice());
+    out.extend_from_bytes(bytes);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_count, read_var_bytes, weight_and_vsize, write_var_bytes};
+
+    #[test]
+    fn bip141_ceiling() -> u8 {
+        if weight_and_vsize(100, 100) != Some((400, 100))
+            || weight_and_vsize(100, 101) != Some((401, 101))
+            || weight_and_vsize(100, 103) != Some((403, 101))
+            || weight_and_vsize(100, 104) != Some((404, 101))
+        {
+            return 1;
+        }
+        if weight_and_vsize(3, 2).is_some() || weight_and_vsize(1, 4_000_001).is_some() {
+            return 2;
+        }
+        0
+    }
+
+    #[test]
+    fn wire_lengths() -> u8 {
+        if read_count(&[253, 252, 0]).is_some() || read_count(&[254, 1, 0, 0, 2]).is_some()
+            || read_count(&[255, 1, 2]).is_some() || read_var_bytes(&[2, 1]).is_some()
+            || read_var_bytes(&[]).is_some()
+        {
+            return 1;
+        }
+        let mut out = Vec::new();
+        if !write_var_bytes(&mut out, &[3; 253]) || !write_var_bytes(&mut out, &[]) {
+            return 2;
+        }
+        let Some((first, rest)) = read_var_bytes(out.as_slice()) else { return 3; };
+        if first != &[3; 253] || rest != &[0] {
+            return 4;
+        }
+        0
+    }
+}
