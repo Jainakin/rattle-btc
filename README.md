@@ -25,12 +25,15 @@ and [Trezor notice](vectors/hd/TREZOR-LICENSE).
 
 Each library target sets its own visibility because
 [Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
-Only BDK can import the middle four from another package. BDK itself is
-private. The generated public source file groups do not provide library
-targets. All six crates use the same pinned Rattle standard library because
-the Bitcoin API exposes its types. The differential binaries import
-Bitcoin directly and exchange bytes with Rust over pipes. Rust and Core
-run as separate processes outside the proofs.
+BDK is the only outside package that can import Coinselect, Miniscript
+and Chain. Both BDK and [`//differential/psbt`](differential/psbt/BUILD.bazel)
+import `rattle_psbt` directly. BDK itself is private. The generated public
+source file groups do not provide library targets.
+
+All six crates use the same pinned Rattle standard library because the
+Bitcoin API exposes its types. Every differential binary imports Bitcoin
+directly and exchanges bytes with Rust over pipes. Rust and Core run as
+separate processes outside the proofs.
 
 ## Pinned toolchain
 
