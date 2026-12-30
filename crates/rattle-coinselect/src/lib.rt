@@ -1,12 +1,60 @@
 #![total]
 
+mod bnb;
 mod estimate;
 mod fees;
 mod policy;
+mod selection;
+mod unique;
+
+use rattle_bitcoin::{Amount, OutPoint};
+pub use selection::branch_and_bound;
 
 pub use estimate::{InputWeight, TxWeight, output_weight};
 pub use fees::{FeeRate, Weight};
 pub use policy::{change_cost, change_weight, dust_threshold, is_dust};
+
+/// One spendable UTXO and its signed input size estimate.
+#[derive(Clone, Copy)]
+pub struct Candidate {
+    pub outpoint: OutPoint,
+    pub value: Amount,
+    pub weight: InputWeight,
+}
+
+#[derive(Clone, Copy)]
+pub struct Payment {
+    pub value: Amount,
+    pub script_len: u64,
+}
+
+#[derive(Clone, Copy)]
+pub struct BnbParams {
+    pub fee_rate: FeeRate,
+    pub long_term_rate: FeeRate,
+    pub change_script_len: u64,
+    pub change_spend: InputWeight,
+    pub max_nodes: u64,
+}
+
+/// Indices refer to the original candidates, in canonical search order.
+/// The fee includes the full excess. No change output is created.
+#[derive(Drop)]
+pub struct Selection {
+    pub indices: Vec<usize>,
+    pub total: Amount,
+    pub weight: Weight,
+    pub fee: Amount,
+    pub minimum_fee: Amount,
+    pub cost_of_change: Amount,
+}
+
+#[derive(Drop)]
+pub struct SearchResult {
+    pub selection: Option<Selection>,
+    pub visited: u64,
+    pub complete: bool,
+}
 
 #[cfg(test)]
 mod tests;

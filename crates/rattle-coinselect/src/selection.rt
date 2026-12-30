@@ -1,0 +1,103 @@
+//! Verify a proposed subset against the caller's data, independently of traversal.
+
+use crate::{BnbParams, Candidate, Payment, SearchResult, Selection, TxWeight, change_cost};
+use crate::bnb::search;
+use crate::unique::unique;
+use rattle_bitcoin::Amount;
+
+ghost { use Rattle.rattle_coinselect.specs.Estimate as estimate };
+ghost { use Rattle.rattle_coinselect.specs.Policy as policy };
+ghost { use Rattle.rattle_coinselect.specs.Selection as choice };
+
+fn target(payments: &[Payment]) -> Option<(Amount, TxWeight)>
+    ensures {
+        elim result [
+          | Some pair ↦ choice.outputs payments.now 0 estimate.empty ≡ Some pair
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut total = Amount::from_sat(0)?;
+    let mut tx = TxWeight::empty();
+    for payment in payments {
+        total = total.checked_add(payment.value)?;
+        tx = tx.with_output(payment.script_len)?;
+    }
+    Some((total, tx))
+}
+
+fn gather(
+    coins: &[Candidate], indices: &[usize], base: TxWeight,
+) -> Option<(Amount, TxWeight, Vec<Vec<u8>>)>
+    ensures {
+        elim result [
+          | Some tally ↦ choice.inputs coins.now indices.now 0 base [] ≡ Some tally
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut total = Amount::from_sat(0)?;
+    let mut tx = base;
+    let mut keys = Vec::with_capacity(indices.len());
+    for index in indices {
+        let coin = coins.get(*index)?;
+        total = total.checked_add(coin.value)?;
+        tx = tx.with_input(coin.weight)?;
+        keys.push(coin.outpoint.encode().to_vec());
+    }
+    Some((total, tx, keys))
+}
+
+/// Search for a nonempty selection that pays the fee without creating change.
+/// None rejects invalid inputs or arithmetic overflow. A successful search
+/// may have no selection. Check complete before treating that as exhaustion.
+pub fn branch_and_bound(
+    coins: &[Candidate], payments: &[Payment], params: BnbParams,
+) -> Option<SearchResult>
+    ensures bounded {
+        elim result [
+          | Some r ↦ (r.visited ≤ params.max_nodes)
+              × ((r.complete ≡ true) ⊎ (r.visited ≡ params.max_nodes))
+          | None ↦ ⊤
+        ]
+    }
+    ensures selected {
+        elim result [
+          | Some r ↦ elim r.selection [
+              | Some s ↦ choice.Valid coins.now payments.now s.indices s.total s.weight
+                  s.fee s.minimum_fee s.cost_of_change params.fee_rate
+              | None ↦ ⊤
+            ]
+          | None ↦ ⊤
+        ]
+    }
+    ensures cost {
+        elim result [
+          | Some r ↦ elim r.selection [
+              | Some s ↦ policy.cost (length payments.now) params.change_script_len
+                  params.change_spend.wu params.fee_rate params.long_term_rate ≡ Some s.cost_of_change
+              | None ↦ ⊤
+            ]
+          | None ↦ ⊤
+        ]
+    }
+{
+    if payments.is_empty() { return None; }
+    let (pay, base) = target(payments)?;
+    let cost = change_cost(payments.len() as u64, params.change_script_len,
+        params.change_spend, params.fee_rate, params.long_term_rate)?;
+    let (indices, visited, complete) = search(coins, pay, base, cost, params)?;
+    if indices.is_empty() {
+        return Some(SearchResult { selection: None, visited, complete });
+    }
+    let (total, tx, keys) = gather(coins, indices.as_slice(), base)?;
+    if !unique(keys.as_slice()) { return None; }
+    let weight = tx.weight()?;
+    if weight.to_wu() > 4_000_000 { return None; }
+    let minimum_fee = params.fee_rate.fee(weight)?;
+    let fee = total.checked_sub(pay)?;
+    let excess = fee.checked_sub(minimum_fee)?;
+    if excess.to_sat() > cost.to_sat() { return None; }
+    let selection = Selection { indices, total, weight, fee, minimum_fee, cost_of_change: cost };
+    Some(SearchResult { selection: Some(selection), visited, complete })
+}

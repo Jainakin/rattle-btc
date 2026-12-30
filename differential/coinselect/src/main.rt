@@ -1,0 +1,77 @@
+//! Test protocol: big-endian u64 fields and 36-byte consensus outpoints.
+use rattle_bitcoin::{Amount, OutPoint};
+use rattle_coinselect::{BnbParams, Candidate, FeeRate, InputWeight, Payment, branch_and_bound};
+use std::io::{self, Read};
+
+fn word(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let (raw, rest) = bytes.split_first_chunk::<8>()?;
+    Some((u64::from_be_bytes(*raw), rest))
+}
+
+fn estimate(bytes: &[u8]) -> Option<(InputWeight, &[u8])> {
+    let (script, rest) = word(bytes)?;
+    let (witness, rest) = word(rest)?;
+    Some((InputWeight::new(script, witness)?, rest))
+}
+
+fn pick(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (rate, rest) = word(bytes)?;
+    let (later, rest) = word(rest)?;
+    let (change_script_len, rest) = word(rest)?;
+    let (change_spend, rest) = estimate(rest)?;
+    let (max_nodes, rest) = word(rest)?;
+    let params = BnbParams {
+        fee_rate: FeeRate::from_sat_per_kvb(rate),
+        long_term_rate: FeeRate::from_sat_per_kvb(later),
+        change_script_len, change_spend, max_nodes,
+    };
+    let (count, mut rest) = word(rest)?;
+    if count > (rest.len() / 16) as u64 { return None; }
+    let mut payments = Vec::new();
+    for _step in 0..count {
+        let (value, tail) = word(rest)?;
+        let (script_len, tail) = word(tail)?;
+        payments.push(Payment { value: Amount::from_sat(value)?, script_len });
+        rest = tail;
+    }
+    let (records, trailing) = rest.as_chunks::<60>();
+    if !trailing.is_empty() { return None; }
+    let mut coins = Vec::new();
+    for record in records {
+        let (raw, tail) = record.as_slice().split_at_checked(36)?;
+        let (value, tail) = word(tail)?;
+        let (weight, _) = estimate(tail)?;
+        coins.push(Candidate {
+            outpoint: OutPoint::decode(raw)?, value: Amount::from_sat(value)?, weight,
+        });
+    }
+    let result = branch_and_bound(coins.as_slice(), payments.as_slice(), params)?;
+    let mut out = result.visited.to_be_bytes().to_vec();
+    let done: u64 = if result.complete { 1 } else { 0 };
+    out.extend_from_bytes(&done.to_be_bytes());
+    if let Some(selection) = result.selection {
+        out.extend_from_bytes(&selection.total.to_sat().to_be_bytes());
+        out.extend_from_bytes(&selection.weight.to_wu().to_be_bytes());
+        out.extend_from_bytes(&selection.fee.to_sat().to_be_bytes());
+        out.extend_from_bytes(&selection.minimum_fee.to_sat().to_be_bytes());
+        out.extend_from_bytes(&selection.cost_of_change.to_sat().to_be_bytes());
+        for i in selection.indices.as_slice() {
+            out.extend_from_bytes(&(*i as u64).to_be_bytes());
+        }
+    }
+    Some(out)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(1_048_577).read_to_end(&mut request).is_err() { return 1; }
+    if request.len() > 1_048_576 { return 2; }
+    let Some((op, bytes)) = request.as_slice().split_first() else { return 2; };
+    if *op != b'B' { return 2; }
+    let Some(out) = pick(bytes) else { return 2; };
+    match io::write_all(1, out.as_slice()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

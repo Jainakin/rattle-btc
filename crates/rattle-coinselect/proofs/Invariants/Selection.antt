@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Selection {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_coinselect.crate.given {𝓁} as given
+from Rattle.rattle_coinselect.specs.Estimate use empty
+from Rattle.rattle_coinselect.specs.Selection use outputs, inputs
+from Prim.Native.Nat use ◌≤◌
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub selection-target : given.selection-target-given
+selection-target = record {
+    loop-payment = λ now. outputs now.payment-iterator now.total now.tx
+        ≡ outputs now.payments.now 0 empty;
+}
+
+abbrev pub selection-gather : given.selection-gather-given
+selection-gather = record {
+    loop-index = λ now. inputs now.coins.now now.index-iterator now.total now.tx now.keys
+        ≡ inputs now.coins.now now.indices.now 0 now.base [];
+}
+
+abbrev pub bnb-search : given.bnb-search-given
+bnb-search = record {
+    loop-visited = λ now. now.visited-end ≤ now.params.max_nodes;
+}

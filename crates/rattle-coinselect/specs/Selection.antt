@@ -1,0 +1,47 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rattle_bitcoin.specs.Outpoint use encode
+from Rattle.rattle_coinselect.specs.Estimate use empty, add_input, add_output, transaction
+from Rattle.rattle_coinselect.specs.Fees use vb_fee, vsize
+from Rattle.rattle_coinselect.specs.Unique use unique
+from Rattle.rattle_coinselect.types use Candidate, Payment, estimate-TxWeight as Tx
+from native.List use get_elem?, length
+from std.Bool use true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Keys : Type 0
+Keys = List (List ℕ)
+
+abbrev pub outputs : List Payment → ℕ → Tx → Option (ℕ × Tx)
+outputs [] total tx = some (total, tx)
+outputs (p ∷ rest) total tx = elim (add_output tx p.script_len) [
+  | none ↦ none
+  | some next ↦ outputs rest (total + p.value) next
+]
+
+-- A missing index cannot produce a tally. Each value, weight and wire key
+-- comes from the same element of the original candidate list.
+abbrev pub inputs : List Candidate → List ℕ → ℕ → Tx → Keys → Option (ℕ × Tx × Keys)
+inputs _ [] total tx keys = some (total, tx, keys)
+inputs coins (i ∷ rest) total tx keys = elim (get_elem? coins i) [
+  | none ↦ none
+  | some c ↦ elim (add_input tx c.weight) [
+      | none ↦ none
+      | some next ↦ inputs coins rest (total + c.value) next (keys ++ [ encode c.outpoint ])
+    ]
+]
+
+abbrev pub Valid : List Candidate → List Payment → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Valid coins payments indices total weight fee minimum budget rate =
+    (0 < length indices) × (0 < length payments) × (weight ≤ 4000000)
+    × (vb_fee rate (vsize weight) ≡ some minimum)
+    × (minimum ≤ fee) × (fee ≤ minimum + budget)
+    × elim (outputs payments 0 empty) [
+      | none ↦ ⊥
+      | some target ↦ (total ≡ target.0 + fee) × elim (inputs coins indices 0 target.1 []) [
+          | none ↦ ⊥
+          | some spent ↦ (total ≡ spent.0) × (weight ≡ transaction spent.1)
+              × (unique spent.2 ≡ true)
+        ]
+    ]
