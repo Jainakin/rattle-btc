@@ -1,0 +1,111 @@
+//! BIP174 Transaction Extractor for v0 and v2 packets.
+
+use crate::finalize::{checked, checked_transaction};
+use crate::{Map, Psbt, Scripts};
+use rattle_bitcoin::{Transaction, TxIn};
+
+ghost { use Rattle.rattle_bitcoin.specs.Transaction as wire };
+ghost { use Rattle.rattle_psbt.specs.Extract as finals };
+
+fn has_final(input: &Map) -> bool
+    ensures { result ≡ finals.has_final input.now }
+{
+    if let Some(script) = input.get(&[7]) {
+        if !script.is_empty() { return true; }
+    }
+    let Some(raw) = input.get(&[8]) else { return false; };
+    let Some((count, rest)) = raw.split_first() else { return false; };
+    // All supported spends use a one-byte CompactSize count. The PSBT
+    // codec checks the framing of every item, including empty items.
+    *count > 0 && *count < 0xfd && (*count as usize) <= rest.len()
+}
+
+pub(crate) fn all_final(inputs: &[Map]) -> bool
+    ensures { result ≡ finals.all_final inputs.now }
+{
+    for input in inputs {
+        if !has_final(input) { return false; }
+    }
+    !inputs.is_empty()
+}
+
+// Every signature must see the same unsigned transaction.
+fn final_inputs(psbt: &Psbt, tx: &Transaction) -> Option<Vec<TxIn>>
+    ensures { elim result [ Some xs ↦ length xs ≡ length tx.now.inputs | None ↦ ⊤ ] }
+{
+    let mut out = Vec::with_capacity(tx.inputs.len());
+    for input in tx.inputs.as_slice() {
+        let Scripts { script_sig, witness } = checked(psbt, tx, out.len())?;
+        out.push(TxIn {
+            previous_output: input.previous_output,
+            script_sig,
+            sequence: input.sequence,
+            witness,
+        });
+    }
+    Some(out)
+}
+
+impl Psbt {
+    /// Verify the supplied final scripts against the funding data for
+    /// every input. Extraction never fills a missing record from partials.
+    pub fn extract(&self) -> Option<Transaction>
+        ensures finalized {
+            elim result [
+              | Some tx ↦ (finals.all_final self.now.inputs ≡ true)
+                  × (length tx.inputs ≡ length self.now.inputs)
+              | None ↦ ⊤
+            ]
+        }
+        ensures weight {
+            elim result [
+              | Some tx ↦ 3 * length (wire.serialize tx false) + length (wire.serialize tx true) ≤ 4000000
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let mut tx = checked_transaction(self)?;
+        if tx.inputs.len() != self.inputs.len() { return None; }
+        let inputs = final_inputs(self, &tx)?;
+        tx.inputs = inputs;
+        if tx.weight()?.0 > 4_000_000 { return None; }
+        Some(tx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::all_final;
+    use crate::{Map, Pair};
+
+    fn field(key: &[u8], value: &[u8]) -> Map {
+        Map { pairs: Vec::from([Pair { key: key.to_vec(), value: value.to_vec() }]) }
+    }
+
+    #[test]
+    fn every_map_needs_a_full_final_key() -> u8 {
+        if all_final(&[]) || all_final(&[field(&[7, 0], &[1])])
+            || all_final(&[field(&[8, 0], &[1, 0])])
+        {
+            return 1;
+        }
+        if all_final(&[field(&[7], &[1]), field(&[2, 0], &[1]), field(&[8], &[1, 0])]) {
+            return 2;
+        }
+        if !all_final(&[field(&[7], &[1]), field(&[8], &[1, 0])]) {
+            return 3;
+        }
+        0
+    }
+
+    #[test]
+    fn reject_empty_records_and_invalid_stack_counts() -> u8 {
+        if all_final(&[field(&[7], &[])]) || all_final(&[field(&[8], &[])])
+            || all_final(&[field(&[8], &[0])]) || all_final(&[field(&[8], &[2, 0])])
+            || all_final(&[field(&[8], &[0xfd, 1, 0, 0])])
+        {
+            return 1;
+        }
+        0
+    }
+}

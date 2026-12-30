@@ -1,0 +1,28 @@
+from Rattle.rattle_psbt.specs.Update use Bytes, lookup
+from Rattle.rattle_psbt.types use Map
+from native.Bool use leb, ltb
+from native.List use length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub script : Option Bytes → Bool
+script none = false
+script (some raw) = ltb 0 (length raw)
+
+-- Supported templates have fewer than 253 items. Each item needs at
+-- least one length byte after the one-byte CompactSize count.
+abbrev pub witness : Option Bytes → Bool
+witness none = false
+witness (some []) = false
+witness (some (n ∷ rest)) = ltb 0 n && ltb n 253 && leb n (length rest)
+
+abbrev pub has_final : Map → Bool
+has_final m = script (lookup [ 7 ] m.pairs) || witness (lookup [ 8 ] m.pairs)
+
+abbrev pub every : List Map → Bool
+every [] = true
+every (m ∷ ms) = has_final m && every ms
+
+abbrev pub all_final : List Map → Bool
+all_final inputs = ltb 0 (length inputs) && every inputs

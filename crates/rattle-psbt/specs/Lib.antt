@@ -9,3 +9,6 @@ pub mod Tap
 pub mod Unsigned
 pub mod Signer
 pub mod Combine
+pub mod Extract
+pub mod Finalize
+pub mod Resolve

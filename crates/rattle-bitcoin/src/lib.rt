@@ -42,7 +42,7 @@ pub use block::Block;
 pub use commitment::{check_witness_commitment, transaction_root, witness_root};
 pub use header::BlockHeader;
 pub use pow::Target;
-pub use curve::{PublicKey, sign_ecdsa, sign_schnorr, verify_ecdsa, verify_schnorr};
+pub use curve::{PublicKey, is_low_s, sign_ecdsa, sign_schnorr, verify_ecdsa, verify_schnorr};
 pub use sighash::{legacy_sighash, segwit_v0_sighash, taproot_sighash};
 pub use taproot::{tap_tweak_public, tap_tweak_secret, tapbranch_hash, tapleaf_hash, taptweak_hash,
     verify_control_block};

@@ -13,9 +13,25 @@ import spends
 CORE_LIMIT = 0x02000000
 SCOPES = ("global", "input", "output")
 
+# Put 2G before G in each script and sign with public fixture scalars 1 then 2.
+TWO_G = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+MULTISIG = f"multi(2,{TWO_G},{spends.G})"
+CASES = spends.CASES + (
+    (b"n", f"sh(wpkh({spends.G}))", "P2SH-P2WPKH"),
+    (b"m", f"sh({MULTISIG})", "P2SH 2-of-2"),
+    (b"m", f"wsh({MULTISIG})", "P2WSH 2-of-2"),
+    (b"m", f"sh(wsh({MULTISIG}))", "P2SH-P2WSH 2-of-2"),
+)
+
 
 def run(binary, op, data):
     return subprocess.check_output([binary], input=op + data, timeout=30)
+
+
+def reject(binary, op, packet, reason):
+    result = subprocess.run([binary], input=op + packet, stdout=subprocess.PIPE, timeout=30)
+    if result.returncode != 2 or result.stdout:
+        raise RuntimeError(f"Rattle {op!r} did not reject {reason}")
 
 
 def round_trip(binary, raw):
@@ -163,10 +179,48 @@ def check_funding(rpc, binary):
         ):
             broken = funded.replace(point, bad)
             core_rejects(rpc, b64encode(broken), reason)
-            result = subprocess.run([binary], input=b"B" + broken, stdout=subprocess.PIPE, timeout=30)
-            if result.returncode != 2 or result.stdout:
-                raise RuntimeError(f"Rattle did not reject PSBTv{version} with {reason!r}")
+            reject(binary, b"B", broken, f"PSBTv{version} with {reason!r}")
         print(f"PSBTv{version} matched Core creation, UTXO lookup and both outpoint rejections")
+
+
+def finalize_and_extract(call, binary, merged, label):
+    reject(binary, b"X", merged, f"{label} without final records")
+    text = b64encode(merged)
+    core = call("finalizepsbt", text, "false")
+    expected = call("finalizepsbt", text)
+    if not core["complete"] or not expected["complete"]:
+        raise RuntimeError(f"Core could not finalize {label}")
+
+    finalized = run(binary, b"F", merged)
+    final_text = round_trip(binary, finalized)
+    # Pair order can differ. Compare every decoded field, including the final stacks.
+    if call("decodepsbt", final_text) != call("decodepsbt", core["psbt"]):
+        raise RuntimeError(f"Rattle and Core disagree on finalized {label}")
+    if call("analyzepsbt", final_text)["inputs"][0]["is_final"] is not True:
+        raise RuntimeError(f"Core could not verify Rattle's finalized {label}")
+    if call("finalizepsbt", final_text) != expected:
+        raise RuntimeError(f"Core extracted different bytes from Rattle's finalized {label}")
+
+    extracted = run(binary, b"X", finalized)
+    received = run(binary, b"X", b64decode(core["psbt"], validate=True))
+    if received != extracted or extracted.hex() != expected["hex"]:
+        raise RuntimeError(f"Rattle extracted different transaction bytes for {label}")
+    for raw in (extracted.hex(), expected["hex"]):
+        valid, = call("testmempoolaccept", json.dumps([raw]))
+        if valid["allowed"] is not True or valid["fees"]["base"] * spends.COIN != spends.FEE:
+            raise RuntimeError(f"Core rejected {label}")
+    return finalized, extracted
+
+
+def corrupt_signature(raw, txin, case, signed_input):
+    if case in (b"p", b"w", b"t"):
+        return spends.corrupt_signature(raw, txin, case)
+    signature = bytes.fromhex(signed_input["partial_signatures"][spends.G])
+    if signature[-1] != 1 or raw.count(signature) != 1:
+        raise RuntimeError("expected one SIGHASH_ALL signature for G")
+    changed = bytearray(signature)
+    changed[-2] ^= 1
+    return raw.replace(signature, changed)
 
 
 def sign_and_combine(rpc, binary):
@@ -178,7 +232,7 @@ def sign_and_combine(rpc, binary):
     if call("getwalletinfo")["private_keys_enabled"]:
         raise RuntimeError("PSBT watch wallet must not contain private keys")
     descriptors = [
-        call("getdescriptorinfo", desc)["descriptor"] for _, desc, _ in spends.CASES
+        call("getdescriptorinfo", desc)["descriptor"] for _, desc, _ in CASES
     ]
     entries = [{"desc": desc, "timestamp": "now"} for desc in descriptors]
     imported = call("importdescriptors", json.dumps(entries))
@@ -192,7 +246,7 @@ def sign_and_combine(rpc, binary):
         coins.append((coinbase["txid"], coinbase["vout"][0]["scriptPubKey"]["address"]))
     call("generatetodescriptor", "100", "raw(51)")
 
-    for (case, _, kind), (txid, address) in zip(spends.CASES, coins, strict=True):
+    for (case, _, kind), (txid, address) in zip(CASES, coins, strict=True):
         ins = json.dumps([{"txid": txid, "vout": 0}])
         # Return the subsidy to the same public descriptor, less 1000 sats.
         outs = json.dumps([{address: "49.99999000"}])
@@ -203,8 +257,13 @@ def sign_and_combine(rpc, binary):
                 raise RuntimeError("watch-only wallet supplied a complete transaction")
             raw = b64decode(wallet["psbt"], validate=True)
             mode, flag = (1, 0) if case == b"t" else (0, 1)
-            # Public scalar 1 corresponds to the generator in spends.CASES.
-            signed = run(binary, b"S", bytes(4) + bytes([mode, flag]) + (1).to_bytes(32, "big") + raw)
+            label = f"PSBTv{version} {kind}"
+            signing = bytes(4) + bytes([mode, flag])
+            signed = run(binary, b"S", signing + (1).to_bytes(32, "big") + raw)
+            if case == b"m":
+                reject(binary, b"F", signed, f"{label} with one signature")
+                reject(binary, b"X", signed, f"{label} with one signature")
+                signed = run(binary, b"S", signing + (2).to_bytes(32, "big") + signed)
 
             # A second participant adds an unknown global field.
             other = raw[:5] + bytes.fromhex("02f04101ab") + raw[5:]
@@ -226,21 +285,22 @@ def sign_and_combine(rpc, binary):
             analysis = call("analyzepsbt", text)
             if analysis["fee"] * spends.COIN != spends.FEE or not analysis["inputs"][0]["has_utxo"]:
                 raise RuntimeError("Core did not find the expected prevout and fee")
-            final = call("finalizepsbt", text)
-            if not final["complete"]:
-                raise RuntimeError(f"Core could not finalize PSBTv{version} {kind}")
-            tx = call("decoderawtransaction", final["hex"])
+            finalized, extracted = finalize_and_extract(call, binary, merged, label)
+            tx = call("decoderawtransaction", extracted.hex())
             txin, = tx["vin"]
             if txin["txid"] != txid or txin["vout"] != 0:
                 raise RuntimeError("unexpected finalized outpoint")
-            valid, = call("testmempoolaccept", json.dumps([final["hex"]]))
-            if valid["allowed"] is not True or valid["fees"]["base"] * spends.COIN != spends.FEE:
-                raise RuntimeError(f"Core rejected PSBTv{version} {kind}")
-            altered = spends.corrupt_signature(bytes.fromhex(final["hex"]), txin, case)
+            broken = corrupt_signature(finalized, txin, case, decoded["inputs"][0])
+            # Core's finalizepsbt can extract an existing invalid ECDSA stack.
+            if call("analyzepsbt", b64encode(broken))["inputs"][0]["is_final"] is not False:
+                raise RuntimeError(f"Core verified a mutated {label} final signature")
+            reject(binary, b"F", broken, f"{label} with a mutated final signature")
+            reject(binary, b"X", broken, f"{label} with a mutated final signature")
+            altered = corrupt_signature(extracted, txin, case, decoded["inputs"][0])
             invalid, = call("testmempoolaccept", json.dumps([altered.hex()]))
             if invalid["allowed"] is not False or "script" not in invalid["reject-reason"].lower():
                 raise RuntimeError("Core did not reject the mutated signature")
-            print(f"Core verified PSBTv{version} {kind} combination and rejected its mutated signature")
+            print(f"Core and Rattle combined, finalized and extracted {label} and rejected its mutated signature")
     if call("getrawmempool"):
         raise RuntimeError("regtest mempool must remain empty")
 

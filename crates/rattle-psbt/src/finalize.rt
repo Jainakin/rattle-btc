@@ -1,0 +1,209 @@
+//! BIP174 finalization. Validate every spend against one unsigned transaction.
+
+use crate::{Map, Pair, Psbt, Scripts};
+use crate::combine::duplicate;
+use crate::extract::all_final;
+use crate::unsigned::{spent, transaction};
+use rattle_bitcoin::{
+    Amount, ScriptClass, Transaction, classify_script, encode_compact_size, read_count,
+    read_var_bytes, write_var_bytes,
+};
+use std::collections::BTreeSet;
+
+ghost { from std.List use foldl };
+ghost { use Rattle.rattle_psbt.specs.Extract as finals };
+ghost { use Rattle.rattle_psbt.specs.Finalize as finish };
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+
+// Funding amounts come from the PSBT. Chain state and fee policy remain
+// the caller's responsibility. Never count the same outpoint twice.
+pub(crate) fn checked_transaction(psbt: &Psbt) -> Option<Transaction>
+    ensures populated {
+        elim result [
+          | Some tx ↦ (0 < length tx.inputs) × (0 < length tx.outputs)
+              × (length tx.inputs ≡ length psbt.now.inputs)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let _ = psbt.encode()?;
+    let tx = transaction(psbt)?;
+    if tx.inputs.is_empty() || tx.outputs.is_empty() || tx.inputs.len() != psbt.inputs.len() {
+        return None;
+    }
+    let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut available = Amount::from_sat(0)?;
+    for index in 0..tx.inputs.len() {
+        let point = tx.inputs.as_slice().get(index)?.previous_output;
+        if point.is_null() || !seen.insert(point.encode().to_vec()) {
+            return None;
+        }
+        let output = spent(psbt.inputs.as_slice().get(index)?, point)?;
+        available = available.checked_add(output.value)?;
+    }
+    for output in tx.outputs.as_slice() {
+        available = available.checked_sub(output.value)?;
+    }
+    Some(tx)
+}
+
+// The largest supported stack has a CHECKMULTISIG dummy, up to 20
+// signatures and a witness script. Bound allocation before copying items.
+fn read_witness(raw: &[u8]) -> Option<Vec<Vec<u8>>> {
+    let (count, mut rest) = read_count(raw)?;
+    if count == 0 || count > 22 || count > rest.len() {
+        return None;
+    }
+    let mut stack = Vec::with_capacity(count);
+    for _step in 0..count {
+        let (item, tail) = read_var_bytes(rest)?;
+        stack.push(item.to_vec());
+        rest = tail;
+    }
+    if !rest.is_empty() { return None; }
+    Some(stack)
+}
+
+fn read_final(input: &Map) -> Option<Scripts> {
+    let script_sig = match input.get(&[7]) {
+        Some(raw) => {
+            if raw.is_empty() { return None; }
+            raw.to_vec()
+        }
+        None => Vec::new(),
+    };
+    let witness = match input.get(&[8]) {
+        Some(raw) => read_witness(raw)?,
+        None => Vec::new(),
+    };
+    Some(Scripts { script_sig, witness })
+}
+
+// A declared sighash covers all partial signatures, even surplus keys in
+// a threshold spend. A 64-byte Schnorr signature implies SIGHASH_DEFAULT.
+fn consistent(input: &Map) -> bool {
+    let Some(declared) = input.get(&[3]) else { return true; };
+    for pair in input.pairs.as_slice() {
+        let Some(tag) = pair.key.as_slice().first() else { return false; };
+        if *tag == 2 || *tag == 0x13 || *tag == 0x14 {
+            let flag = if *tag != 2 && pair.value.len() == 64 {
+                0
+            } else {
+                let Some(last) = pair.value.as_slice().last() else { return false; };
+                *last
+            };
+            if declared != &(flag as u32).to_le_bytes() { return false; }
+        }
+    }
+    true
+}
+
+pub(crate) fn checked(psbt: &Psbt, tx: &Transaction, index: usize) -> Option<Scripts>
+    ensures complete {
+        elim result [
+          | Some scripts ↦ (index < length psbt.now.inputs)
+              × (0 < length scripts.script_sig + length scripts.witness)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let input = psbt.inputs.as_slice().get(index)?;
+    if !consistent(input) { return None; }
+    let point = tx.inputs.as_slice().get(index)?.previous_output;
+    let output = spent(input, point)?;
+    let existing = if input.get(&[7]).is_some() || input.get(&[8]).is_some() {
+        Some(read_final(input)?)
+    } else {
+        None
+    };
+    let scripts = if classify_script(output.script_pubkey.as_slice()) == ScriptClass::Taproot {
+        crate::spend_tap::satisfy(psbt, tx, index, input, &output, existing.as_ref())?
+    } else {
+        crate::resolve::satisfy(tx, index, input, &output, existing.as_ref())?
+    };
+    if scripts.script_sig.is_empty() && scripts.witness.is_empty() { return None; }
+    if let Some(prior) = existing {
+        if prior.script_sig != scripts.script_sig || prior.witness != scripts.witness {
+            return None;
+        }
+    }
+    Some(scripts)
+}
+
+fn keep(key: &[u8]) -> bool
+    ensures { result ≡ finish.keep key.now }
+{
+    let Some(tag) = key.first() else { return false; };
+    *tag < 2 || (*tag >= 0x0e && *tag <= 0x12) || *tag > 0x18
+}
+
+fn retained(pairs: &[Pair]) -> Vec<Pair>
+    ensures { result ≡ foldl finish.retain [] pairs.now }
+{
+    let mut out = Vec::new();
+    for pair in pairs {
+        if keep(pair.key.as_slice()) {
+            out.push(duplicate(pair));
+        }
+    }
+    out
+}
+
+fn encode_witness(stack: &[Vec<u8>]) -> Option<Vec<u8>>
+    ensures { elim result [ Some raw ↦ raw ≡ finish.witness stack.now | None ↦ ⊤ ] }
+{
+    let mut out = encode_compact_size(stack.len() as u64);
+    for item in stack {
+        if !write_var_bytes(&mut out, item.as_slice()) { return None; }
+    }
+    Some(out)
+}
+
+fn finalized(input: &Map, scripts: Scripts) -> Option<Map>
+    ensures preserved {
+        elim result [
+          | Some map ↦ map.pairs ≡ finish.finish input.now.pairs scripts.script_sig scripts.witness
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mut pairs = retained(input.pairs.as_slice());
+    if !scripts.script_sig.is_empty() {
+        pairs.push(Pair { key: Vec::from([7]), value: scripts.script_sig });
+    }
+    if !scripts.witness.is_empty() {
+        let value = encode_witness(scripts.witness.as_slice())?;
+        pairs.push(Pair { key: Vec::from([8]), value });
+    }
+    Some(Map { pairs })
+}
+
+impl Psbt {
+    /// Build complete final maps or return None. Leave the source intact.
+    /// Existing final records must satisfy the same templates on their own.
+    pub fn finalize(&self) -> Option<Self>
+        ensures complete {
+            elim result [
+              | Some p ↦ (finals.all_final p.inputs ≡ true) × (wire.distinct p ≡ true)
+                  × (length p.inputs ≡ length self.now.inputs)
+                  × (p.global ≡ self.now.global) × (p.outputs ≡ self.now.outputs)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let tx = checked_transaction(self)?;
+        let mut inputs = Vec::with_capacity(self.inputs.len());
+        for input in self.inputs.as_slice() {
+            let scripts = checked(self, &tx, inputs.len())?;
+            inputs.push(finalized(input, scripts)?);
+        }
+        if inputs.len() != self.inputs.len() || !all_final(inputs.as_slice()) {
+            return None;
+        }
+        let packet = Self {
+            global: duplicate(&self.global), inputs, outputs: duplicate(&self.outputs),
+        };
+        let _ = packet.encode()?;
+        Some(packet)
+    }
+}

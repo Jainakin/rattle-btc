@@ -3,9 +3,13 @@
 mod base64;
 mod combine;
 mod creator;
+mod extract;
 mod fields;
+mod finalize;
 mod funding;
+mod resolve;
 mod signer;
+mod spend_tap;
 mod tap;
 mod update;
 mod unique;
@@ -14,6 +18,13 @@ mod wire;
 
 pub use signer::Signer;
 pub use base64::{decode_base64, encode_base64};
+
+/// A complete standard spend, before witness serialization.
+#[derive(Drop)]
+pub(crate) struct Scripts {
+    pub(crate) script_sig: Vec<u8>,
+    pub(crate) witness: Vec<Vec<u8>>,
+}
 
 /// Input and output maps have different key namespaces.
 #[derive(Clone, Copy)]

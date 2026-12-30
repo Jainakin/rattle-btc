@@ -94,7 +94,7 @@ fn ecdsa_digest(
     legacy_sighash(tx, index, script, flag)
 }
 
-fn all_spent(maps: &[Map], inputs: &[TxIn]) -> Option<Vec<TxOut>>
+pub(crate) fn all_spent(maps: &[Map], inputs: &[TxIn]) -> Option<Vec<TxOut>>
     ensures count { elim result [ Some v ↦ length v ≡ length inputs.now | None ↦ ⊤ ] }
 {
     let mut outputs = Vec::new();
