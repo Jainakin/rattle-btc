@@ -1,1 +1,112 @@
 #![total]
+
+/// BIP 379 specifies SegWit v0 and Tap. Legacy uses the pre-SegWit
+/// key forms and does not have consensus MINIMALIF.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Context {
+    Legacy,
+    SegwitV0,
+    Tap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Base {
+    B,
+    V,
+    K,
+    W,
+}
+
+/// Correctness properties of one fragment, without a spending-policy check.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Ty {
+    pub base: Base,
+    pub z: bool,
+    pub o: bool,
+    pub n: bool,
+    pub d: bool,
+    pub u: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Leaf {
+    Zero, One, PkK, PkH, Time, Hash, Multi, MultiA,
+}
+
+#[derive(Clone, Copy)]
+enum Unary {
+    Alt, Swap, Check, DupIf, Verify, NonZero, ZeroNotEqual, ThreshStart,
+}
+
+#[derive(Clone, Copy)]
+enum Binary {
+    AndV, AndB, OrB, OrC, OrD, OrI, ThreshAdd,
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Syntax,
+    Atom(Leaf),
+    Wrap(Unary),
+    Pair(Binary),
+    AndOr,
+}
+
+// Text is in source order, actions are in evaluation order. Desugaring
+// may produce several actions for a single spelling.
+#[derive(Drop)]
+struct Token {
+    text: Vec<u8>,
+    op: Op,
+}
+
+#[derive(Drop)]
+pub struct Miniscript {
+    ctx: Context,
+    code: Vec<Token>,
+    ty: Ty,
+}
+
+impl Miniscript {
+    pub fn ty(&self) -> Ty
+        ensures { result ≡ self.now.ty }
+    {
+        self.ty
+    }
+
+    pub fn context(&self) -> Context
+        ensures { result ≡ self.now.ctx }
+    {
+        self.ctx
+    }
+}
+
+#[cfg(test)]
+mod tests;
+
+mod rules;
+
+ghost { use Rattle.rattle_miniscript.specs.Program as program };
+
+/// Parse a complete fragment. A descriptor script must additionally have a B root.
+pub fn parse(ctx: Context, text: &[u8]) -> Option<Miniscript>
+    ensures typed {
+        elim result [
+          | Some m ↦ program.Typed ctx text.now m
+          | None ↦ ⊤
+        ]
+    }
+{
+    None
+}
+
+/// Reproduce the accepted spelling without normalizing aliases or hex case.
+pub fn print(m: &Miniscript) -> Vec<u8>
+    ensures bytes { result ≡ program.render m.now.code }
+    ensures preserves {
+        program.run m.now.ctx m.now.code [] ≡ Some m.now.ty
+        → program.Typed m.now.ctx result m.now
+    }
+{
+    Vec::new()
+}

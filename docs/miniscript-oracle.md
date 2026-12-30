@@ -87,7 +87,10 @@ has no AnTT proofs and never links into Rattle. The [parser] checks
 context rules for `Legacy`, `Segwitv0`, and `Tap`.
 `from_str_insane` requires a `B` root but relaxes spending policy checks,
 including signature requirements and repeated keys. Use `FromTree`
-for individual fragments. Compare [Display][display] and [`ty.corr`][corr].
+for individual fragments. Check every key separately with
+`ScriptContext::check_pk`. The fragment parser accepts an uncompressed
+SegWit v0 `pk_h` on its own. The context check rejects the key, as
+required by BIP 382. Compare [Display][display] and [`ty.corr`][corr].
 `Zero` gives `z`, `One` gives `o`, `OneNonZero` gives both `o` and `n`,
 and `AnyNonZero` gives `n`. `Any` gives none of those properties.
 `dissatisfiable` and `unit` give `d` and `u`.

@@ -1,0 +1,66 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.rattle_miniscript.types use Context, Miniscript, Op, Token, Ty
+use Rattle.rattle_miniscript.specs.Rules as rules
+from native.Bool use eqb
+from native.List use get_elem?, length, take
+from std.Bool use cond
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- Constructor arguments are consumed right to left. The last item is the
+-- top of the stack, matching Vec. An absent argument fails the judgment.
+abbrev pub Stack : Type 0
+Stack = List Ty
+
+abbrev pub top : Stack → Option Ty
+top s = get_elem? s (length s - 1)
+
+abbrev pub rest : Stack → Stack
+rest s = take (length s - 1) s
+
+abbrev pub push : Stack → Option Ty → Option Stack
+push s none = none
+push s (some t) = some (s ++ [ t ])
+
+abbrev pub step : Context → Op → Stack → Option Stack
+step _ Op.Syntax s = some s
+step ctx (Op.Atom kind) s = push s (rules.leaf ctx kind)
+step ctx (Op.Wrap kind) s = elim (top s) [
+    | none ↦ none
+    | some x ↦ push (rest s) (rules.unary ctx kind x)
+]
+step _ (Op.Pair kind) s = elim (top s) [
+    | none ↦ none
+    | some y ↦ elim (top (rest s)) [
+        | none ↦ none
+        | some x ↦ push (rest (rest s)) (rules.binary kind x y)
+    ]
+]
+step _ Op.AndOr s = elim (top s) [
+    | none ↦ none
+    | some z ↦ elim (top (rest s)) [
+        | none ↦ none
+        | some y ↦ elim (top (rest (rest s))) [
+            | none ↦ none
+            | some x ↦ push (rest (rest (rest s))) (rules.andor x y z)
+        ]
+    ]
+]
+
+abbrev pub run : Context → List Token → Stack → Option Ty
+run _ [] s = cond (eqb (length s) 1) (top s) none
+run ctx (token ∷ more) s = elim (step ctx token.op s) [
+    | none ↦ none
+    | some next ↦ run ctx more next
+]
+
+abbrev pub append : List ℕ → Token → List ℕ
+append acc token = acc ++ token.text
+
+abbrev pub render : List Token → List ℕ
+render code = foldl append [] code
+
+-- A typed concrete fragment carries one witness for both judgments.
+abbrev pub Typed : Context → List ℕ → Miniscript → Type 0
+Typed ctx bytes m = (m.ctx ≡ ctx) × (render m.code ≡ bytes) × (run ctx m.code [] ≡ some m.ty)

@@ -18,6 +18,11 @@ git = "https://github.com/rust-bitcoin/rust-bitcoin"
 rev = "0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb"
 default-features = false
 
+[dev-dependencies.miniscript]
+git = "https://github.com/rust-bitcoin/rust-miniscript"
+rev = "783da445c66e72ffd956be8d3c9de5f776e2cde4"
+default-features = false
+
 [dev-dependencies.psbt-v2]
 git = "https://github.com/rust-bitcoin/rust-psbt"
 rev = "a82f51fdfa2d3daf922cd94e761c709936c661da"

@@ -1,0 +1,79 @@
+from Rattle.rattle_miniscript.types use Base, Binary, Context, Leaf, Ty, Unary
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, none, some
+
+-- BIP 379 correctness table. Literal checks precede these constructor rules.
+abbrev pub ty : Base → Bool → Bool → Bool → Bool → Bool → Ty
+ty base z o n d u = record { base = base; z = z; o = o; n = n; d = d; u = u }
+
+abbrev pub checked : Bool → Ty → Option Ty
+checked ok t = elim ok [ true ↦ some t | false ↦ none ]
+
+abbrev pub tap : Context → Bool
+tap Context.Tap = true
+tap _ = false
+
+abbrev pub same : Base → Base → Bool
+same Base.B Base.B = true
+same Base.V Base.V = true
+same Base.K Base.K = true
+same Base.W Base.W = true
+same _ _ = false
+
+abbrev pub branches : Ty → Ty → Bool
+branches x y = same x.base y.base && not (same x.base Base.W)
+
+abbrev pub bdu : Ty → Bool
+bdu x = same x.base Base.B && x.d && x.u
+
+abbrev pub leaf : Context → Leaf → Option Ty
+leaf _ Leaf.Zero = some (ty Base.B true false false true true)
+leaf _ Leaf.One = some (ty Base.B true false false false true)
+leaf _ Leaf.PkK = some (ty Base.K false true true true true)
+leaf _ Leaf.PkH = some (ty Base.K false false true true true)
+leaf _ Leaf.Time = some (ty Base.B true false false false false)
+leaf _ Leaf.Hash = some (ty Base.B false true true true true)
+leaf ctx Leaf.Multi = checked (not (tap ctx)) (ty Base.B false false true true true)
+leaf ctx Leaf.MultiA = checked (tap ctx) (ty Base.B false false false true true)
+
+abbrev pub unary : Context → Unary → Ty → Option Ty
+unary ctx kind x =
+    let b = same x.base Base.B in
+    let wrapped = ty Base.W false false false x.d x.u in
+    elim kind [
+      | Unary.Alt ↦ checked b wrapped
+      | Unary.Swap ↦ checked (b && x.o) wrapped
+      | Unary.Check ↦ checked (same x.base Base.K) (ty Base.B false x.o x.n x.d true)
+      | Unary.DupIf ↦ checked (same x.base Base.V && x.z) (ty Base.B false true true true (tap ctx))
+      | Unary.Verify ↦ checked b (ty Base.V x.z x.o x.n false false)
+      | Unary.NonZero ↦ checked (b && x.n) (ty Base.B false x.o true true x.u)
+      | Unary.ZeroNotEqual ↦ checked b (ty Base.B x.z x.o x.n x.d true)
+      | Unary.ThreshStart ↦ checked (bdu x) (ty Base.B x.z x.o false true true)
+    ]
+
+-- The threshold accumulator tracks all zero-arg children (z), or exactly
+-- one one-arg child with every other child zero-arg (o).
+abbrev pub binary : Binary → Ty → Ty → Option Ty
+binary kind x y =
+    let z = x.z && y.z in
+    let o = (x.z && y.o) || (x.o && y.z) in
+    let n = x.n || (x.z && y.n) in
+    let bw = same x.base Base.B && same y.base Base.W in
+    elim kind [
+      | Binary.AndV ↦ checked (same x.base Base.V && not (same y.base Base.W))
+          (ty y.base z o n false y.u)
+      | Binary.AndB ↦ checked bw (ty Base.B z o n (x.d && y.d) true)
+      | Binary.OrB ↦ checked (bw && x.d && y.d) (ty Base.B z o false true true)
+      | Binary.OrC ↦ checked (bdu x && same y.base Base.V)
+          (ty Base.V z (x.o && y.z) false false false)
+      | Binary.OrD ↦ checked (bdu x && same y.base Base.B)
+          (ty Base.B z (x.o && y.z) false y.d y.u)
+      | Binary.OrI ↦ checked (branches x y) (ty x.base false z false (x.d || y.d) (x.u && y.u))
+      | Binary.ThreshAdd ↦ checked (bdu x && same y.base Base.W && y.d && y.u)
+          (ty Base.B z o false true true)
+    ]
+
+abbrev pub andor : Ty → Ty → Ty → Option Ty
+andor x y z =
+    let one = (x.z && y.o && z.o) || (x.o && y.z && z.z) in
+    checked (bdu x && branches y z) (ty y.base (x.z && y.z && z.z) one false z.d (y.u && z.u))
