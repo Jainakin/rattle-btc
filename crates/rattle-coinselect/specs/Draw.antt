@@ -1,0 +1,50 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.rattle_bitcoin.specs.Transaction use TxOut
+from Rattle.rattle_coinselect.specs.Estimate use empty, add_output, transaction
+from Rattle.rattle_coinselect.specs.Fees use vb_fee, vsize
+from Rattle.rattle_coinselect.specs.Policy use dust
+from Rattle.rattle_coinselect.specs.Selection use outputs, inputs
+from Rattle.rattle_coinselect.specs.Unique use unique
+from Rattle.rattle_coinselect.types use Candidate, Payment, estimate-TxWeight as Tx
+from native.List use length
+from std.Bool use true
+from std.List use List, []
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- For no change, price the hypothetical output as well. Keeping the
+-- remainder as fee is justified only if no positive non-dust value fits.
+abbrev pub Paid : Tx → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option TxOut → Type 0
+Paid tx script rate relay pay total weight fee minimum change =
+    (weight ≤ 4000000) × (vb_fee rate (vsize weight) ≡ some minimum)
+    × (minimum ≤ fee)
+    × elim (dust script relay) [
+      | none ↦ ⊥
+      | some threshold ↦ elim (add_output tx (length script)) [
+          | none ↦ ⊥
+          | some larger ↦ elim change [
+              | none ↦ (total ≡ pay + fee) × (weight ≡ transaction tx)
+                  × elim (vb_fee rate (vsize (transaction larger))) [
+                      | none ↦ ⊥
+                      | some price ↦ (fee ≤ price) ⊎ (fee < price + threshold)
+                    ]
+              | some out ↦ (total ≡ pay + out.value + fee) × (weight ≡ transaction larger)
+                  × (fee ≡ minimum) × (out.script_pubkey ≡ script)
+                  × (0 < out.value) × (threshold ≤ out.value)
+            ]
+        ]
+    ]
+
+abbrev pub Valid : List Candidate → List Payment → List ℕ → ℕ → ℕ
+    → List ℕ → ℕ → ℕ → ℕ → ℕ → Option TxOut → Type 0
+Valid coins payments script rate relay indices total weight fee minimum change =
+    (0 < length indices) × (0 < length payments)
+    × elim (outputs payments 0 empty) [
+      | none ↦ ⊥
+      | some target ↦ elim (inputs coins indices 0 target.1 []) [
+          | none ↦ ⊥
+          | some spent ↦ (total ≡ spent.0) × (unique spent.2 ≡ true)
+              × Paid spent.1 script rate relay target.0 total weight fee minimum change
+        ]
+    ]

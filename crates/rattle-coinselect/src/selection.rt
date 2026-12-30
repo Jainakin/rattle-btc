@@ -4,12 +4,29 @@ use crate::{BnbParams, Candidate, Payment, SearchResult, Selection, TxWeight, ch
 use crate::bnb::search;
 use crate::unique::unique;
 use rattle_bitcoin::Amount;
+use std::collections::BTreeSet;
 
 ghost { use Rattle.rattle_coinselect.specs.Estimate as estimate };
 ghost { use Rattle.rattle_coinselect.specs.Policy as policy };
 ghost { use Rattle.rattle_coinselect.specs.Selection as choice };
 
-fn target(payments: &[Payment]) -> Option<(Amount, TxWeight)>
+pub(crate) const MAX_WEIGHT: u64 = 4_000_000;
+
+// Validate the whole request before either algorithm can stop on a funded prefix.
+pub(crate) fn available(coins: &[Candidate]) -> Option<Amount> {
+    let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut total = Amount::from_sat(0)?;
+    for coin in coins {
+        if coin.outpoint.is_null() || coin.weight.weight().to_wu() > MAX_WEIGHT {
+            return None;
+        }
+        if !seen.insert(coin.outpoint.encode().to_vec()) { return None; }
+        total = total.checked_add(coin.value)?;
+    }
+    Some(total)
+}
+
+pub(crate) fn target(payments: &[Payment]) -> Option<(Amount, TxWeight)>
     ensures {
         elim result [
           | Some pair ↦ choice.outputs payments.now 0 estimate.empty ≡ Some pair
@@ -26,7 +43,7 @@ fn target(payments: &[Payment]) -> Option<(Amount, TxWeight)>
     Some((total, tx))
 }
 
-fn gather(
+pub(crate) fn gather(
     coins: &[Candidate], indices: &[usize], base: TxWeight,
 ) -> Option<(Amount, TxWeight, Vec<Vec<u8>>)>
     ensures {
@@ -93,7 +110,7 @@ pub fn branch_and_bound(
     let (total, tx, keys) = gather(coins, indices.as_slice(), base)?;
     if !unique(keys.as_slice()) { return None; }
     let weight = tx.weight()?;
-    if weight.to_wu() > 4_000_000 { return None; }
+    if weight.to_wu() > MAX_WEIGHT { return None; }
     let minimum_fee = params.fee_rate.fee(weight)?;
     let fee = total.checked_sub(pay)?;
     let excess = fee.checked_sub(minimum_fee)?;

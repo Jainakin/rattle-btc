@@ -1,6 +1,7 @@
 #![total]
 
 mod bnb;
+mod draw;
 mod estimate;
 mod fees;
 mod policy;
@@ -8,6 +9,7 @@ mod selection;
 mod unique;
 
 use rattle_bitcoin::{Amount, OutPoint};
+pub use draw::{Draw, DrawError, DrawParams, single_random_draw};
 pub use selection::branch_and_bound;
 
 pub use estimate::{InputWeight, TxWeight, output_weight};
