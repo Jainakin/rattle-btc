@@ -1,0 +1,75 @@
+//! Integer fields are big-endian u64. Each successful request returns one u64.
+use std::io::{self, Read};
+use rattle_coinselect::{FeeRate, InputWeight, TxWeight, Weight, change_cost, dust_threshold, output_weight};
+
+fn word(bytes: &[u8]) -> Option<(u64, &[u8])> {
+    let (n, rest) = bytes.split_first_chunk::<8>()?;
+    Some((u64::from_be_bytes(*n), rest))
+}
+
+fn last(bytes: &[u8]) -> Option<u64> {
+    Some(u64::from_be_bytes(*bytes.as_array()?))
+}
+
+fn transaction(bytes: &[u8]) -> Option<u64> {
+    let (count, mut rest) = word(bytes)?;
+    if count > (rest.len() / 16) as u64 { return None; }
+    let mut tx = TxWeight::empty();
+    for _step in 0..count {
+        let (script, tail) = word(rest)?;
+        let (witness, tail) = word(tail)?;
+        tx = tx.with_input(InputWeight::new(script, witness)?)?;
+        rest = tail;
+    }
+    let (outputs, trailing) = rest.as_chunks::<8>();
+    if !trailing.is_empty() { return None; }
+    for n in outputs {
+        tx = tx.with_output(u64::from_be_bytes(*n))?;
+    }
+    Some(tx.weight()?.to_wu())
+}
+
+fn convert(request: &[u8]) -> Option<u64> {
+    let (op, bytes) = request.split_first()?;
+    match *op {
+        b'V' => Some(Weight::from_wu(last(bytes)?).vsize()),
+        b'I' => {
+            let (script, rest) = word(bytes)?;
+            Some(InputWeight::new(script, last(rest)?)?.weight().to_wu())
+        }
+        b'O' => Some(output_weight(last(bytes)?)?.to_wu()),
+        b'T' => transaction(bytes),
+        _ => {
+            let (rate, rest) = word(bytes)?;
+            let current = FeeRate::from_sat_per_kvb(rate);
+            let amount = match *op {
+                b'F' => current.fee(Weight::from_wu(last(rest)?))?,
+                b'W' => current.fee_wu(Weight::from_wu(last(rest)?))?,
+                b'D' => dust_threshold(rest, current)?,
+                b'C' => {
+                    let (later, rest) = word(rest)?;
+                    let (outputs, rest) = word(rest)?;
+                    let (script, rest) = word(rest)?;
+                    let (sig, rest) = word(rest)?;
+                    let spend = InputWeight::new(sig, last(rest)?)?;
+                    change_cost(outputs, script, spend, current, FeeRate::from_sat_per_kvb(later))?
+                }
+                _ => return None,
+            };
+            Some(amount.to_sat())
+        }
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // Opcode, relay rate, a script one byte over Core's 10,000-byte limit, and a sentinel.
+    let mut request = Vec::new();
+    if io::stdin().take(10011).read_to_end(&mut request).is_err() { return 1; }
+    if request.len() > 10010 { return 2; }
+    let Some(output) = convert(request.as_slice()) else { return 2; };
+    match io::write_all(1, &output.to_be_bytes()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

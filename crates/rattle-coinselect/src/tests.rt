@@ -1,0 +1,86 @@
+use super::{FeeRate, InputWeight, Weight, change_cost, change_weight, dust_threshold, is_dust};
+use rattle_bitcoin::Amount;
+
+#[test]
+fn ceiling_in_each_unit() -> u8 {
+    let Some(rate) = FeeRate::from_sat_per_vb(2) else { return 1; };
+    if rate.to_sat_per_kvb() != 2000 || FeeRate::from_sat_per_vb(u64::MAX).is_some() {
+        return 2;
+    }
+    let w = Weight::from_wu(230);
+    if w.vsize() != 58 || rate.fee(w) != Amount::from_sat(116)
+        || rate.fee_wu(w) != Amount::from_sat(115) { return 3; }
+    if Weight::from_wu(u64::MAX).vsize() != 4_611_686_018_427_387_904
+        || Weight::from_wu(u64::MAX).checked_add(Weight::from_wu(1)).is_some()
+    {
+        return 4;
+    }
+    let fractional = FeeRate::from_sat_per_kvb(1);
+    if fractional.fee(Weight::from_wu(1)) != Amount::from_sat(1)
+        || fractional.fee(Weight::from_wu(4000)) != Amount::from_sat(1)
+        || fractional.fee(Weight::from_wu(4001)) != Amount::from_sat(2)
+    {
+        return 5;
+    }
+    0
+}
+
+#[test]
+fn fee_range_and_overflow() -> u8 {
+    let rate = FeeRate::from_sat_per_kvb(u64::MAX);
+    if rate.fee(Weight::from_wu(0)) != Amount::from_sat(0)
+        || rate.fee(Weight::from_wu(1)).is_some()
+        || rate.fee_wu(Weight::from_wu(u64::MAX)).is_some()
+    {
+        return 1;
+    }
+    let one = FeeRate::from_sat_per_kvb(1);
+    let max = Weight::from_wu(8_400_000_000_000_000_000);
+    let over = Weight::from_wu(8_400_000_000_000_000_001);
+    if one.fee(max) != Amount::from_sat(2_100_000_000_000_000)
+        || one.fee_wu(max) != one.fee(max) || one.fee(over).is_some()
+        || one.fee_wu(over).is_some()
+    {
+        return 2;
+    }
+    0
+}
+
+#[test]
+fn dust_is_strict_and_uses_witness_framing() -> u8 {
+    let rate = FeeRate::from_sat_per_kvb(3000);
+    let Some(below) = Amount::from_sat(239) else { return 1; };
+    let Some(at) = Amount::from_sat(240) else { return 2; };
+    // v0 with a two-byte program is a witness program for Core's dust calculation.
+    let witness = [0, 2, 1, 2];
+    if dust_threshold(&witness, rate) != Some(at)
+        || is_dust(below, &witness, rate) != Some(true)
+        || is_dust(at, &witness, rate) != Some(false)
+    {
+        return 3;
+    }
+    if dust_threshold(&[0, 3, 1, 2], rate) != Amount::from_sat(483)
+        || dust_threshold(&[0x6a, 0x4c], rate) != Amount::from_sat(0)
+    {
+        return 4;
+    }
+    0
+}
+
+#[test]
+fn taproot_change_cost() -> u8 {
+    let rate = FeeRate::from_sat_per_kvb(2000);
+    let spend = InputWeight::p2tr_key_default();
+    if change_weight(251, 34) != Some(Weight::from_wu(172))
+        || change_weight(252, 34) != Some(Weight::from_wu(180))
+        || change_weight(u64::MAX, 34).is_some()
+    {
+        return 1;
+    }
+    if change_cost(251, 34, spend, rate, rate) != Amount::from_sat(201)
+        || change_cost(252, 34, spend, rate, rate) != Amount::from_sat(205)
+    {
+        return 2;
+    }
+    0
+}

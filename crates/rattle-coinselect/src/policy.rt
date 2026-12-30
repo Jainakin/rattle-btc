@@ -1,0 +1,58 @@
+//! Bitcoin Core dust policy and the two charges for a change output.
+
+use crate::{FeeRate, InputWeight, Weight, output_weight};
+use crate::estimate::compact_len;
+use rattle_bitcoin::Amount;
+
+ghost { use Rattle.rattle_coinselect.specs.Policy as policy };
+ghost { use Rattle.rattle_bitcoin.specs.Amount as money };
+
+// IsWitnessProgram checks the framing even for nonstandard v0 lengths.
+fn witness_program(script: &[u8]) -> bool
+    ensures { result ≡ policy.witness script.now }
+{
+    if script.len() < 4 || script.len() > 42 { return false; }
+    let op = script[0];
+    (op == 0 || (op >= 0x51 && op <= 0x60)) && script[1] as usize + 2 == script.len()
+}
+
+/// Core 32.2 GetDustThreshold. The caller selects the relay rate, normally
+/// 3,000 sat/kvB. This policy estimate is separate from the actual spend cost.
+pub fn dust_threshold(script: &[u8], relay: FeeRate) -> Option<Amount>
+    ensures exact { result ≡ policy.dust script.now relay }
+    ensures bounded { money.Bounded result }
+{
+    if script.len() > 10_000 || (!script.is_empty() && script[0] == 0x6a) {
+        return Amount::from_sat(0);
+    }
+    let output = output_weight(script.len() as u64)?.to_wu() / 4;
+    let spend = if witness_program(script) { 67 } else { 148 };
+    relay.fee_vb(output.checked_add(spend)?)
+}
+
+pub fn is_dust(value: Amount, script: &[u8], relay: FeeRate) -> Option<bool>
+    ensures { result ≡ policy.below value (policy.dust script.now relay) }
+{
+    Some(value.to_sat() < dust_threshold(script, relay)?.to_sat())
+}
+
+/// Marginal weight of one change output, including any CompactSize growth.
+pub fn change_weight(outputs: u64, script_len: u64) -> Option<Weight>
+    ensures { result ≡ policy.extra outputs script_len }
+{
+    let next = outputs.checked_add(1)?;
+    let growth = compact_len(next).checked_sub(compact_len(outputs))?;
+    output_weight(script_len)?.checked_add(Weight::from_wu(4 * growth))
+}
+
+/// Budget separately for creating change now and spending it later.
+/// The future input is priced at its marginal weight in an existing transaction.
+pub fn change_cost(
+    outputs: u64, script_len: u64, spend: InputWeight, current: FeeRate, long_term: FeeRate,
+) -> Option<Amount>
+    ensures exact { result ≡ policy.cost outputs script_len spend.wu current long_term }
+    ensures bounded { money.Bounded result }
+{
+    let create = current.fee(change_weight(outputs, script_len)?)?;
+    create.checked_add(long_term.fee_wu(spend.weight())?)
+}

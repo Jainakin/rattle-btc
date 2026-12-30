@@ -1,1 +1,12 @@
 #![total]
+
+mod estimate;
+mod fees;
+mod policy;
+
+pub use estimate::{InputWeight, TxWeight, output_weight};
+pub use fees::{FeeRate, Weight};
+pub use policy::{change_cost, change_weight, dust_threshold, is_dust};
+
+#[cfg(test)]
+mod tests;
