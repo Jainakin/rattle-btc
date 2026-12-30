@@ -1,0 +1,17 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Program {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_miniscript.crate.given {𝓁} as given
+from Rattle.rattle_miniscript.specs.Program use append, render, run
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub typing-infer : given.typing-infer-given
+typing-infer = record {
+    loop-token = λ now. run now.ctx now.token-iterator now.stack ≡ run now.ctx now.code.now [];
+}
+
+abbrev pub print : given.print-given
+print = record {
+    loop-token = λ now. foldl append now.out now.token-iterator ≡ render now.m.now.code;
+}

@@ -127,6 +127,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3011d1213f159867b13cfd6ac92d2cd5f1345762c63be3554e84092d85a50bbd"
 
 [[package]]
+name = "miniscript"
+version = "13.2.0"
+source = "git+https://github.com/rust-bitcoin/rust-miniscript?rev=783da445c66e72ffd956be8d3c9de5f776e2cde4#783da445c66e72ffd956be8d3c9de5f776e2cde4"
+dependencies = [
+ "bech32",
+ "bitcoin",
+ "hex-conservative 1.3.0",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.113"
 source = "git+https://github.com/dtolnay/proc-macro2?rev=e22b09795fee2b2310ad2a3e27d2c8e236cd7310#e22b09795fee2b2310ad2a3e27d2c8e236cd7310"
@@ -158,6 +168,7 @@ dependencies = [
  "bdk_coin_select",
  "bitcoin-consensus-encoding",
  "bitcoin_hashes 1.2.0",
+ "miniscript",
  "psbt-v2",
 ]
 

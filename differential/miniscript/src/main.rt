@@ -1,0 +1,43 @@
+//! Context byte, then ASCII. Return the base and properties, LF and the printed fragment.
+use std::io::{self, Read};
+use rattle_miniscript::{Base, Context, parse, print};
+
+fn check(request: &[u8]) -> Option<Vec<u8>> {
+    let (tag, text) = request.split_first()?;
+    let ctx = match *tag {
+        0 => Context::Legacy,
+        1 => Context::SegwitV0,
+        2 => Context::Tap,
+        _ => return None,
+    };
+    let expr = parse(ctx, text)?;
+    let ty = expr.ty();
+    let mut out = Vec::new();
+    out.push(match ty.base {
+        Base::B => b'B',
+        Base::V => b'V',
+        Base::K => b'K',
+        Base::W => b'W',
+    });
+    if ty.z { out.push(b'z'); }
+    if ty.o { out.push(b'o'); }
+    if ty.n { out.push(b'n'); }
+    if ty.d { out.push(b'd'); }
+    if ty.u { out.push(b'u'); }
+    out.push(10);
+    out.extend_from_slice(print(&expr).as_slice());
+    Some(out)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // The differential transport allows 1 MiB of text, a context byte and a sentinel.
+    let mut input = Vec::new();
+    if io::stdin().take(1_048_578).read_to_end(&mut input).is_err() { return 1; }
+    if input.len() > 1_048_577 { return 2; }
+    let Some(out) = check(input.as_slice()) else { return 2; };
+    match io::write_all(1, out.as_slice()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

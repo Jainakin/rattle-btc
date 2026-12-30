@@ -1,0 +1,103 @@
+//! Local BIP 379 rules. The five arguments after the base follow z, o, n, d, u.
+
+use crate::{Base, Binary, Context, Leaf, Ty, Unary};
+
+ghost { use Rattle.rattle_miniscript.specs.Rules as rules };
+
+fn ty(base: Base, z: bool, o: bool, n: bool, d: bool, u: bool) -> Ty
+    ensures { result ≡ rules.ty base z o n d u }
+{
+    Ty { base, z, o, n, d, u }
+}
+
+fn tap(ctx: Context) -> bool
+    ensures { result ≡ rules.tap ctx }
+{
+    matches!(ctx, Context::Tap)
+}
+
+fn same(x: Base, y: Base) -> bool
+    ensures { result ≡ rules.same x y }
+{
+    match x {
+        Base::B => matches!(y, Base::B),
+        Base::V => matches!(y, Base::V),
+        Base::K => matches!(y, Base::K),
+        Base::W => matches!(y, Base::W),
+    }
+}
+
+fn branches(x: Ty, y: Ty) -> bool
+    ensures { result ≡ rules.branches x y }
+{
+    same(x.base, y.base) & !same(x.base, Base::W)
+}
+
+fn bdu(x: Ty) -> bool
+    ensures { result ≡ rules.bdu x }
+{
+    same(x.base, Base::B) & x.d & x.u
+}
+
+pub(crate) fn leaf(ctx: Context, kind: Leaf) -> Option<Ty>
+    ensures { result ≡ rules.leaf ctx kind }
+{
+    match kind {
+        Leaf::Zero => Some(ty(Base::B, true, false, false, true, true)),
+        Leaf::One => Some(ty(Base::B, true, false, false, false, true)),
+        Leaf::PkK => Some(ty(Base::K, false, true, true, true, true)),
+        Leaf::PkH => Some(ty(Base::K, false, false, true, true, true)),
+        Leaf::Time => Some(ty(Base::B, true, false, false, false, false)),
+        Leaf::Hash => Some(ty(Base::B, false, true, true, true, true)),
+        Leaf::Multi => (!tap(ctx)).then_some(ty(Base::B, false, false, true, true, true)),
+        Leaf::MultiA => tap(ctx).then_some(ty(Base::B, false, false, false, true, true)),
+    }
+}
+
+pub(crate) fn unary(ctx: Context, kind: Unary, x: Ty) -> Option<Ty>
+    ensures { result ≡ rules.unary ctx kind x }
+{
+    let b = same(x.base, Base::B);
+    let wrapped = ty(Base::W, false, false, false, x.d, x.u);
+    match kind {
+        Unary::Alt => b.then_some(wrapped),
+        Unary::Swap => (b & x.o).then_some(wrapped),
+        Unary::Check => same(x.base, Base::K).then_some(ty(Base::B, false, x.o, x.n, x.d, true)),
+        // MINIMALIF is a consensus rule only under Tapscript.
+        Unary::DupIf => (same(x.base, Base::V) & x.z)
+            .then_some(ty(Base::B, false, true, true, true, tap(ctx))),
+        Unary::Verify => b.then_some(ty(Base::V, x.z, x.o, x.n, false, false)),
+        Unary::NonZero => (b & x.n).then_some(ty(Base::B, false, x.o, true, true, x.u)),
+        Unary::ZeroNotEqual => b.then_some(ty(Base::B, x.z, x.o, x.n, x.d, true)),
+        Unary::ThreshStart => bdu(x).then_some(ty(Base::B, x.z, x.o, false, true, true)),
+    }
+}
+
+pub(crate) fn binary(kind: Binary, x: Ty, y: Ty) -> Option<Ty>
+    ensures { result ≡ rules.binary kind x y }
+{
+    let z = x.z & y.z;
+    let o = (x.z & y.o) | (x.o & y.z);
+    let n = x.n | (x.z & y.n);
+    let bw = same(x.base, Base::B) & same(y.base, Base::W);
+    match kind {
+        Binary::AndV => (same(x.base, Base::V) & !same(y.base, Base::W))
+            .then_some(ty(y.base, z, o, n, false, y.u)),
+        Binary::AndB => bw.then_some(ty(Base::B, z, o, n, x.d & y.d, true)),
+        Binary::OrB => (bw & x.d & y.d).then_some(ty(Base::B, z, o, false, true, true)),
+        Binary::OrC => (bdu(x) & same(y.base, Base::V))
+            .then_some(ty(Base::V, z, x.o & y.z, false, false, false)),
+        Binary::OrD => (bdu(x) & same(y.base, Base::B))
+            .then_some(ty(Base::B, z, x.o & y.z, false, y.d, y.u)),
+        Binary::OrI => branches(x, y).then_some(ty(x.base, false, z, false, x.d | y.d, x.u & y.u)),
+        Binary::ThreshAdd => (bdu(x) & same(y.base, Base::W) & y.d & y.u)
+            .then_some(ty(Base::B, z, o, false, true, true)),
+    }
+}
+
+pub(crate) fn andor(x: Ty, y: Ty, z: Ty) -> Option<Ty>
+    ensures { result ≡ rules.andor x y z }
+{
+    let one = (x.z & y.o & z.o) | (x.o & y.z & z.z);
+    (bdu(x) & branches(y, z)).then_some(ty(y.base, x.z & y.z & z.z, one, false, z.d, y.u & z.u))
+}

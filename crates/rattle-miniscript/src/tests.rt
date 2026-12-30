@@ -1,0 +1,38 @@
+use crate::{Base, Context, Ty, parse, print};
+
+fn checks(ctx: Context, input: &[u8], expected: Ty) -> bool {
+    let Some(m) = parse(ctx, input) else { return false; };
+    let bytes = print(&m);
+    let Some(second) = parse(m.context(), bytes.as_slice()) else { return false; };
+    m.ty() == expected && bytes.as_slice() == input && second.ty() == expected
+}
+
+#[test]
+fn minimal_if() -> u8 {
+    let text = b"dv:older(144)";
+    let nested = b"thresh(1,dv:older(144),a:0)";
+    let bond = Ty { base: Base::B, z: false, o: true, n: true, d: true, u: false };
+    let bondu = Ty { base: Base::B, z: false, o: true, n: true, d: true, u: true };
+    let bdu = Ty { base: Base::B, z: false, o: false, n: false, d: true, u: true };
+    if !checks(Context::Tap, text, bondu) || !checks(Context::Tap, nested, bdu) { return 1; }
+    if !checks(Context::SegwitV0, text, bond) || !checks(Context::Legacy, text, bond) { return 2; }
+    if parse(Context::SegwitV0, nested).is_some() || parse(Context::Legacy, nested).is_some() {
+        return 3;
+    }
+    0
+}
+
+#[test]
+fn complete_fragments() -> u8 {
+    let ctx = Context::SegwitV0;
+    let vz = Ty { base: Base::V, z: true, o: false, n: false, d: false, u: false };
+    let wdu = Ty { base: Base::W, z: false, o: false, n: false, d: true, u: true };
+    if !checks(ctx, b"v:after(1)", vz) || !checks(ctx, b"a:0", wdu) { return 1; }
+    if parse(ctx, b"and_v(1,1)").is_some() || parse(ctx, b"or_i(1,v:1)").is_some()
+        || parse(ctx, b"and_v(v:1,1)1").is_some() || parse(ctx, b"thresh(2,0)").is_some()
+        || parse(ctx, b"v:").is_some() || parse(ctx, b"thresh(1,0,)").is_some()
+    {
+        return 2;
+    }
+    0
+}
