@@ -1,0 +1,175 @@
+//! Funding in caller order, with explicit input eligibility and replacement fees.
+
+use crate::{
+    Candidate, Draw, DrawError, FeeRate, FundingPolicy, InputPolicy, Payment,
+    Replacement, TxWeight, Weight,
+};
+use crate::draw::settle;
+use crate::selection::{MAX_WEIGHT, available, gather, target};
+use crate::unique::unique;
+use rattle_bitcoin::Amount;
+
+ghost { use Rattle.rattle_coinselect.specs.Draw as draw };
+ghost { use Rattle.rattle_coinselect.specs.Funding as funding };
+
+pub(crate) fn price(
+    weight: Weight, rate: FeeRate, replacement: Option<Replacement>,
+) -> Option<Amount>
+    ensures { result ≡ funding.minimum rate replacement weight }
+{
+    let current = rate.fee(weight)?;
+    let Some(old) = replacement else { return Some(current); };
+    let extra = old.incremental_relay_rate.fee(weight)?;
+    let floor = old.evicted_fees.checked_add(extra)?;
+    if current.to_sat() < floor.to_sat() { Some(floor) } else { Some(current) }
+}
+
+fn eligible(rule: InputPolicy, allow: bool) -> bool
+    ensures { result ≡ funding.eligible rule allow }
+{
+    !rule.excluded && (rule.confirmed || allow)
+}
+
+// Replay the complete ordered selection, including the positions skipped
+// after the target was met. This check is independent of how it was built.
+fn accepts(rules: &[InputPolicy], indices: &[usize], allow: bool, drain: bool) -> bool
+    ensures { result ≡ true → funding.covers rules.now indices.now 0 allow drain ≡ true }
+{
+    let mut left = indices;
+    let mut position = 0usize;
+    for rule in rules {
+        let allowed = eligible(*rule, allow);
+        let Some(next) = position.checked_add(1) else { return false; };
+        if let Some((index, tail)) = left.split_first() {
+            if position == *index {
+                if !allowed { return false; }
+                left = tail;
+                position = next;
+                continue;
+            }
+        }
+        if rule.required || (drain && allowed) { return false; }
+        position = next;
+    }
+    left.is_empty()
+}
+
+/// Apply one rule per candidate and return the selected original indices.
+/// A drain spends every eligible coin and always returns a TxOut in change.
+/// Replacement fees are a floor. The caller identifies all evicted fees
+/// and supplies the node's incremental rate and the UTXO confirmation data.
+pub fn select_with_policy(
+    coins: &[Candidate], rules: &[InputPolicy], payments: &[Payment],
+    script: &[u8], policy: FundingPolicy,
+) -> Result<Draw, DrawError>
+    ensures inputs {
+        elim result [
+          | Ok d ↦ (length rules.now ≡ length coins.now)
+              × (funding.covers rules.now d.indices 0 policy.allow_unconfirmed policy.drain_all ≡ true)
+          | Err _ ↦ ⊤
+        ]
+    }
+    ensures funded {
+        elim result [
+          | Ok d ↦ draw.Valid coins.now payments.now script.now policy.fee_rate
+              policy.dust_relay_rate policy.replacement policy.drain_all
+              d.indices d.total d.weight d.fee d.minimum_fee d.change
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let invalid = DrawError::InvalidRequest;
+    if rules.len() != coins.len() || (payments.is_empty() && !policy.drain_all) {
+        return Err(invalid);
+    }
+    if script.is_empty() || script.len() > 10_000 || script[0] == 0x6a { return Err(invalid); }
+    available(coins).ok_or(invalid)?;
+    let (pay, base) = target(payments).ok_or(invalid)?;
+    let indices = choose(coins, rules, pay, base, policy)?;
+    if !accepts(rules, indices.as_slice(), policy.allow_unconfirmed, policy.drain_all) {
+        return Err(invalid);
+    }
+    let (total, tx, keys) = gather(coins, indices.as_slice(), base).ok_or(invalid)?;
+    if !unique(keys.as_slice()) { return Err(invalid); }
+    settle(indices, total, tx, pay, script, policy)
+}
+
+fn choose(
+    coins: &[Candidate], rules: &[InputPolicy], pay: Amount, mut tx: TxWeight,
+    policy: FundingPolicy,
+) -> Result<Vec<usize>, DrawError> {
+    let invalid = DrawError::InvalidRequest;
+    let mut indices = Vec::new();
+    let mut total = Amount::from_sat(0).ok_or(invalid)?;
+    // Required coins and drains must include even uneconomic inputs.
+    for i in 0..coins.len() {
+        let rule = rules.get(i).ok_or(invalid)?;
+        if !eligible(*rule, policy.allow_unconfirmed) {
+            if rule.required { return Err(invalid); }
+            continue;
+        }
+        if rule.required || policy.drain_all {
+            let coin = coins.get(i).ok_or(invalid)?;
+            total = total.checked_add(coin.value).ok_or(invalid)?;
+            tx = tx.with_input(coin.weight).ok_or(invalid)?;
+            indices.push(i);
+        }
+    }
+    if policy.drain_all { return Ok(indices); }
+
+    let base = tx.weight().ok_or(invalid)?;
+    if base.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
+    let mut fee = price(base, policy.fee_rate, policy.replacement).ok_or(invalid)?;
+    let mut needed = pay.to_sat().checked_add(fee.to_sat()).ok_or(invalid)?;
+    let mut too_heavy = false;
+    for i in 0..coins.len() {
+        if !indices.is_empty() && total.to_sat() >= needed { break; }
+        let rule = rules.get(i).ok_or(invalid)?;
+        if rule.required || !eligible(*rule, policy.allow_unconfirmed) { continue; }
+        let coin = coins.get(i).ok_or(invalid)?;
+        let next = tx.with_input(coin.weight).ok_or(invalid)?;
+        let weight = next.weight().ok_or(invalid)?;
+        if weight.to_wu() > MAX_WEIGHT {
+            too_heavy = true;
+            continue;
+        }
+        let charge = price(weight, policy.fee_rate, policy.replacement).ok_or(invalid)?;
+        let marginal = charge.checked_sub(fee).ok_or(invalid)?;
+        if needed != 0 && coin.value.to_sat() <= marginal.to_sat() { continue; }
+        indices.push(i);
+        total = total.checked_add(coin.value).ok_or(invalid)?;
+        tx = next;
+        fee = charge;
+        needed = pay.to_sat().checked_add(fee.to_sat()).ok_or(invalid)?;
+    }
+    if total.to_sat() < needed {
+        if too_heavy { return Err(DrawError::WeightLimit); }
+        return Err(DrawError::InsufficientFunds(needed - total.to_sat()));
+    }
+    indices.as_mut_slice().sort();
+    Ok(indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::accepts;
+    use crate::InputPolicy;
+
+    #[test]
+    fn reject_incomplete_and_blocked_proposals() -> u8 {
+        let rules = [
+            InputPolicy { required: false, excluded: false, confirmed: true },
+            InputPolicy { required: false, excluded: true, confirmed: true },
+            InputPolicy { required: false, excluded: false, confirmed: false },
+            InputPolicy { required: true, excluded: false, confirmed: true },
+        ];
+        if !accepts(&rules, &[3], false, false)
+            || !accepts(&rules, &[0, 3], false, true)
+            || !accepts(&rules, &[0, 2, 3], true, true) { return 1; }
+        if accepts(&rules, &[0], true, false) || accepts(&rules, &[1, 3], true, false)
+            || accepts(&rules, &[2, 3], false, false) { return 2; }
+        if accepts(&rules, &[3], false, true) || accepts(&rules, &[0, 3], true, true)
+            || accepts(&rules, &[0, 3, 4], false, false) { return 3; }
+        0
+    }
+}

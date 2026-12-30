@@ -1,8 +1,9 @@
 //! Test protocol: big-endian u64 fields and 36-byte consensus outpoints.
 use rattle_bitcoin::{Amount, OutPoint};
 use rattle_coinselect::{
-    BnbParams, Candidate, DrawError, DrawParams, FeeRate, InputWeight, Payment,
-    branch_and_bound, single_random_draw,
+    BnbParams, Candidate, Draw, DrawError, DrawParams, FeeRate, FundingPolicy,
+    InputPolicy, InputWeight, Payment, Replacement, branch_and_bound, select_with_policy,
+    single_random_draw,
 };
 use std::io::{self, Read};
 
@@ -82,7 +83,57 @@ fn draw(bytes: &[u8]) -> Option<Vec<u8>> {
         seed, fee_rate: FeeRate::from_sat_per_kvb(rate),
         dust_relay_rate: FeeRate::from_sat_per_kvb(relay),
     };
-    let result = single_random_draw(coins.as_slice(), payments.as_slice(), script, params);
+    reply(single_random_draw(coins.as_slice(), payments.as_slice(), script, params))
+}
+
+fn boolean(bytes: &[u8]) -> Option<(bool, &[u8])> {
+    let (value, rest) = word(bytes)?;
+    if value > 1 { return None; }
+    Some((value == 1, rest))
+}
+
+fn policies(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (rate, rest) = word(bytes)?;
+    let (relay, rest) = word(rest)?;
+    let (allow_unconfirmed, rest) = boolean(rest)?;
+    let (drain_all, rest) = boolean(rest)?;
+    let (bump, rest) = boolean(rest)?;
+    let (old, rest) = word(rest)?;
+    let (incremental, rest) = word(rest)?;
+    let replacement = if bump {
+        Some(Replacement {
+            evicted_fees: Amount::from_sat(old)?,
+            incremental_relay_rate: FeeRate::from_sat_per_kvb(incremental),
+        })
+    } else {
+        if old != 0 || incremental != 0 { return None; }
+        None
+    };
+    let policy = FundingPolicy {
+        fee_rate: FeeRate::from_sat_per_kvb(rate),
+        dust_relay_rate: FeeRate::from_sat_per_kvb(relay),
+        allow_unconfirmed, drain_all, replacement,
+    };
+    let (len, rest) = word(rest)?;
+    if len > rest.len() as u64 { return None; }
+    let (script, rest) = rest.split_at_checked(len as usize)?;
+    let (count, rest) = word(rest)?;
+    if count > rest.len() as u64 { return None; }
+    let (flags, rest) = rest.split_at_checked(count as usize)?;
+    let mut rules = Vec::new();
+    for flag in flags {
+        if *flag > 7 { return None; }
+        rules.push(InputPolicy {
+            required: (*flag & 1) != 0,
+            excluded: (*flag & 2) != 0,
+            confirmed: (*flag & 4) == 0,
+        });
+    }
+    let (coins, payments) = request(rest)?;
+    reply(select_with_policy(coins.as_slice(), rules.as_slice(), payments.as_slice(), script, policy))
+}
+
+fn reply(result: Result<Draw, DrawError>) -> Option<Vec<u8>> {
     let selected = match result {
         Err(DrawError::InvalidRequest) => return None,
         Err(DrawError::WeightLimit) => return Some(2u64.to_be_bytes().to_vec()),
@@ -120,6 +171,7 @@ fn main() -> u8 {
     let reply = match *op {
         b'B' => pick(bytes),
         b'D' => draw(bytes),
+        b'P' => policies(bytes),
         _ => None,
     };
     let Some(out) = reply else { return 2; };

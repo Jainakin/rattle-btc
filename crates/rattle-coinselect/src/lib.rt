@@ -4,12 +4,14 @@ mod bnb;
 mod draw;
 mod estimate;
 mod fees;
+mod funding;
 mod policy;
 mod selection;
 mod unique;
 
 use rattle_bitcoin::{Amount, OutPoint};
 pub use draw::{Draw, DrawError, DrawParams, single_random_draw};
+pub use funding::select_with_policy;
 pub use selection::branch_and_bound;
 
 pub use estimate::{InputWeight, TxWeight, output_weight};
@@ -28,6 +30,31 @@ pub struct Candidate {
 pub struct Payment {
     pub value: Amount,
     pub script_len: u64,
+}
+
+/// One rule for each candidate position. Exclusion and confirmation
+/// constraints also apply to required inputs.
+#[derive(Clone, Copy)]
+pub struct InputPolicy {
+    pub required: bool,
+    pub excluded: bool,
+    pub confirmed: bool,
+}
+
+/// Include all evicted transactions and their evicted descendants once.
+#[derive(Clone, Copy)]
+pub struct Replacement {
+    pub evicted_fees: Amount,
+    pub incremental_relay_rate: FeeRate,
+}
+
+#[derive(Clone, Copy)]
+pub struct FundingPolicy {
+    pub fee_rate: FeeRate,
+    pub dust_relay_rate: FeeRate,
+    pub replacement: Option<Replacement>,
+    pub allow_unconfirmed: bool,
+    pub drain_all: bool,
 }
 
 #[derive(Clone, Copy)]

@@ -1,6 +1,7 @@
 //! Seeded selection without replacement. The caller supplies the candidate order.
 
-use crate::{Candidate, FeeRate, Payment, TxWeight, Weight, dust_threshold};
+use crate::{Candidate, FeeRate, FundingPolicy, Payment, TxWeight, Weight, dust_threshold};
+use crate::funding::price;
 use crate::selection::{MAX_WEIGHT, available, gather, target};
 use crate::unique::unique;
 use rattle_bitcoin::{Amount, TxOut};
@@ -18,7 +19,8 @@ pub struct DrawParams {
 pub enum DrawError {
     InvalidRequest,
     WeightLimit,
-    /// Additional satoshis needed by this draw before adding change.
+    /// Shortfall before optional change. A mandatory drain includes
+    /// the output fee and its positive non-dust minimum.
     InsufficientFunds(u64),
 }
 
@@ -34,25 +36,35 @@ pub struct Draw {
 
 // Calculate both fees on whole transactions. Adding one output can grow
 // the output count and alter the last fractional satoshi of the charge.
-fn settle(
+pub(crate) fn settle(
     indices: Vec<usize>, total: Amount, tx: TxWeight, pay: Amount,
-    script: &[u8], params: DrawParams,
+    script: &[u8], params: FundingPolicy,
 ) -> Result<Draw, DrawError>
     ensures {
         elim result [
-          | Ok d ↦ (d.indices ≡ indices) × (d.total ≡ total)
+          | Ok d ↦ (d.indices ≡ indices) × (0 < length d.indices) × (d.total ≡ total)
               × draw.Paid tx script.now params.fee_rate params.dust_relay_rate
-                  pay total d.weight d.fee d.minimum_fee d.change
+                  params.replacement params.drain_all pay total d.weight d.fee d.minimum_fee d.change
           | Err _ ↦ ⊤
         ]
     }
 {
     let invalid = DrawError::InvalidRequest;
-    let remainder = total.checked_sub(pay).ok_or(invalid)?;
     let threshold = dust_threshold(script, params.dust_relay_rate).ok_or(invalid)?;
     let larger = tx.with_output(script.len() as u64).ok_or(invalid)?;
     let weight = larger.weight().ok_or(invalid)?;
-    let fee = params.fee_rate.fee(weight).ok_or(invalid)?;
+    let fee = price(weight, params.fee_rate, params.replacement).ok_or(invalid)?;
+    if params.drain_all {
+        if weight.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
+        let output = threshold.to_sat().max(1);
+        let needed = pay.to_sat().checked_add(fee.to_sat()).ok_or(invalid)?;
+        let needed = needed.checked_add(output).ok_or(invalid)?;
+        if total.to_sat() < needed {
+            return Err(DrawError::InsufficientFunds(needed - total.to_sat()));
+        }
+    }
+    if indices.is_empty() { return Err(invalid); }
+    let remainder = total.checked_sub(pay).ok_or(invalid)?;
     if let Some(value) = remainder.checked_sub(fee) {
         if value.to_sat() > 0 && value.to_sat() >= threshold.to_sat() {
             if weight.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
@@ -60,9 +72,10 @@ fn settle(
             return Ok(Draw { indices, total, weight, fee, minimum_fee: fee, change: Some(out) });
         }
     }
+    if params.drain_all { return Err(invalid); }
     let weight = tx.weight().ok_or(invalid)?;
     if weight.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
-    let minimum_fee = params.fee_rate.fee(weight).ok_or(invalid)?;
+    let minimum_fee = price(weight, params.fee_rate, params.replacement).ok_or(invalid)?;
     if remainder.to_sat() < minimum_fee.to_sat() { return Err(invalid); }
     Ok(Draw { indices, total, weight, fee: remainder, minimum_fee, change: None })
 }
@@ -75,7 +88,7 @@ pub fn single_random_draw(
     ensures selected {
         elim result [
           | Ok d ↦ draw.Valid coins.now payments.now change_script.now params.fee_rate
-              params.dust_relay_rate d.indices d.total d.weight d.fee d.minimum_fee d.change
+              params.dust_relay_rate None false d.indices d.total d.weight d.fee d.minimum_fee d.change
           | Err _ ↦ ⊤
         ]
     }
@@ -86,10 +99,12 @@ pub fn single_random_draw(
     available(coins).ok_or(invalid)?;
     let (pay, base) = target(payments).ok_or(invalid)?;
     let indices = choose(coins, pay, base, params)?;
-    if indices.is_empty() { return Err(invalid); }
     let (total, tx, keys) = gather(coins, indices.as_slice(), base).ok_or(invalid)?;
     if !unique(keys.as_slice()) { return Err(invalid); }
-    settle(indices, total, tx, pay, change_script, params)
+    settle(indices, total, tx, pay, change_script, FundingPolicy {
+        fee_rate: params.fee_rate, dust_relay_rate: params.dust_relay_rate,
+        replacement: None, allow_unconfirmed: true, drain_all: false,
+    })
 }
 
 // SplitMix64 advances modulo 2^64. Only the generator wraps.
