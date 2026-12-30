@@ -27,7 +27,7 @@ pub fn classify_script(bytes: &[u8]) -> ScriptClass
     if script_hash(bytes) {
         return ScriptClass::ScriptHash;
     }
-    if let Some(kind) = witness(bytes) {
+    if let Some(kind) = classify_witness_program(bytes) {
         return kind;
     }
     if null_data(bytes) {
@@ -65,7 +65,9 @@ fn small(op: u8) -> bool
     op >= opcodes::OP_1 && op <= opcodes::OP_16
 }
 
-fn witness(bytes: &[u8]) -> Option<ScriptClass>
+/// Return None only if the version or push framing fails IsWitnessProgram.
+/// A framed v0 program with a nonstandard size still gets the witness dust estimate.
+pub fn classify_witness_program(bytes: &[u8]) -> Option<ScriptClass>
     ensures { result ≡ solver.witness bytes.now }
 {
     if bytes.len() < 4 || bytes.len() > 42 {
@@ -153,7 +155,7 @@ fn keys(bytes: &[u8], required: u8, seen: u8) -> bool
 
 #[cfg(test)]
 mod tests {
-    use super::{ScriptClass, classify_script};
+    use super::{ScriptClass, classify_script, classify_witness_program};
 
     #[test]
     fn witness_programs_and_anchor() -> u8 {
@@ -177,6 +179,11 @@ mod tests {
             || classify_script(&[0x51, 1, 0x4e]) != ScriptClass::Nonstandard
         {
             return 4;
+        }
+        if classify_witness_program(&[0, 2, 0x4e, 0x73]) != Some(ScriptClass::Nonstandard)
+            || classify_witness_program(&[0, 3, 0x4e, 0x73]).is_some()
+        {
+            return 6;
         }
         let mut short = [0u8; 22];
         short[1] = 20;

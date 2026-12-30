@@ -1,22 +1,22 @@
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
 from Rattle.rattle_bitcoin.specs.Amount use check
-from Rattle.rattle_bitcoin.specs.Classify use byte, small
+from Rattle.rattle_bitcoin.specs.Classify use byte, witness
 from Rattle.rattle_coinselect.specs.Estimate use compact, output, checked
 from Rattle.rattle_coinselect.specs.Fees use vb_fee, wu_fee, vsize
-from native.Bool use eqb, leb, ltb
+from native.Bool use eqb, ltb
 from native.List use length
-from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, ◌||◌
 from std.List use List
 from std.Option use Option, some, none
 
-abbrev pub witness : List ℕ → Bool
-witness xs = leb 4 (length xs) && leb (length xs) 42
-    && (eqb (byte xs 0) 0 || small (byte xs 0)) && eqb (byte xs 1 + 2) (length xs)
+-- Any framed program, including a nonstandard v0 length, gets the discount.
+abbrev pub spend_size : List ℕ → ℕ
+spend_size xs = elim (witness xs) [ none ↦ 148 | some _ ↦ 67 ]
 
 abbrev pub dust : List ℕ → ℕ → Option ℕ
 dust xs rate =
     cond (ltb 10000 (length xs) || eqb (byte xs 0) 106) (some 0)
-        (vb_fee rate (output (length xs) / 4 + cond (witness xs) 67 148))
+        (vb_fee rate (output (length xs) / 4 + spend_size xs))
 
 abbrev pub below : ℕ → Option ℕ → Option Bool
 below _ none = none
