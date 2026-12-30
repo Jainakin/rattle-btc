@@ -3,7 +3,7 @@
 use crate::{ripe, sha};
 
 ghost { use Rattle.rattle_bitcoin.specs.Hash as twin };
-ghost { from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_big_endian, of_little_endian };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, little_endian };
 ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
 ghost { from std.List use foldl, map };
 
@@ -22,9 +22,9 @@ fn pad(input: &[u8], bits: [u8; 8]) -> Vec<u8>
 }
 
 macro_rules! load_words {
-    ($name:ident, $read:ident, $model:ident) => {
+    ($name:ident, $read:ident, $model:path) => {
         fn $name(block: &[u8; 64]) -> [u32; 16]
-            ensures { result ≡ twin.words $model block.now }
+            ensures { result ≡ $model block.now }
         {
             let groups = block.as_slice().as_chunks::<4>().0;
             let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = *groups.as_array::<16>().unwrap();
@@ -38,8 +38,8 @@ macro_rules! load_words {
     };
 }
 
-load_words!(sha_words, from_be_bytes, of_big_endian);
-load_words!(ripe_words, from_le_bytes, of_little_endian);
+load_words!(sha_words, from_be_bytes, specs::Hash::sha_words);
+load_words!(ripe_words, from_le_bytes, specs::Hash::ripe_words);
 
 fn sha_blocks(blocks: &[[u8; 64]]) -> [u32; 8]
     ensures { result ≡ foldl twin.sha_step twin.sha_initial blocks.now }
