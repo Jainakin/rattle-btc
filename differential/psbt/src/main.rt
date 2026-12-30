@@ -2,7 +2,7 @@ use std::io::{self, Read};
 use rattle_bitcoin::{
     Amount, Sequence, Transaction, TxOut, decode_u32, read_count, read_var_bytes,
 };
-use rattle_psbt::{Psbt, Scope, decode_base64, encode_base64};
+use rattle_psbt::{Psbt, Scope, Signer, decode_base64, encode_base64};
 
 fn create(bytes: &[u8]) -> Option<Vec<u8>> {
     let (version, raw) = bytes.split_first()?;
@@ -93,9 +93,34 @@ fn update(bytes: &[u8]) -> Option<Vec<u8>> {
     p.encode()
 }
 
+// Public vectors and disposable regtest keys only. Test Schnorr signatures
+// use all-zero auxiliary bytes to match BIP341's published key-path spends.
+fn sign(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (index, tail) = bytes.split_first_chunk::<4>()?;
+    let (mode, tail) = tail.split_first()?;
+    let (flag, tail) = tail.split_first()?;
+    let (key, raw) = tail.split_first_chunk::<32>()?;
+    let signer = match *mode {
+        0 => Signer::Ecdsa { secret: *key },
+        1 => Signer::Schnorr { secret: *key, aux: [0; 32] },
+        _ => return None,
+    };
+    let mut psbt = Psbt::decode(raw)?;
+    if !psbt.sign(u32::from_le_bytes(*index) as usize, &signer, *flag) {
+        return None;
+    }
+    psbt.encode()
+}
+
 fn run(input: &[u8]) -> Option<Vec<u8>> {
     let (op, bytes) = input.split_first()?;
     match *op {
+        b'S' => sign(bytes),
+        b'M' => {
+            let (first, second) = read_var_bytes(bytes)?;
+            Psbt::decode(first)?.combine(&Psbt::decode(second)?)?.encode()
+        }
+        b'T' => Psbt::decode(bytes)?.unsigned_transaction()?.encode(false),
         b'C' => create(bytes),
         b'U' => update(bytes),
         b'B' => Psbt::decode(bytes)?.encode(),

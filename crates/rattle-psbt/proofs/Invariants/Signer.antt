@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Signer {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌+◌
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub signer-all_spent : given.signer-all_spent-given
+signer-all_spent = record {
+    loop-input = λ now.
+        length now.outputs + length now.input-iterator ≡ length now.inputs.now;
+}

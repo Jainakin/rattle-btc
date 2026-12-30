@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Combine {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Combine use entries, scopes
+from std.List use []
+from std.Path use ◌≡◌
+
+abbrev pub combine-merge_map : given.combine-merge_map-given
+combine-merge_map = record {
+    loop-pair = λ now. entries now.out.pairs now.pair-iterator
+        ≡ entries now.args.left.now.pairs now.args.right.now.pairs;
+}
+
+abbrev pub combine-merge_maps : given.combine-merge_maps-given
+combine-merge_maps = record {
+    loop-map = λ now. scopes now.map-iterator now.rest.now now.out
+        ≡ scopes now.args.left.now now.args.right.now [];
+}

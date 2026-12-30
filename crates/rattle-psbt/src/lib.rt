@@ -1,14 +1,18 @@
 #![total]
 
 mod base64;
+mod combine;
 mod creator;
 mod fields;
 mod funding;
+mod signer;
 mod tap;
 mod update;
 mod unique;
+mod unsigned;
 mod wire;
 
+pub use signer::Signer;
 pub use base64::{decode_base64, encode_base64};
 
 /// Input and output maps have different key namespaces.

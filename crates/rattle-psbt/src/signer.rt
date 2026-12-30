@@ -1,0 +1,308 @@
+//! Single-input signing with an explicit key and sighash choice.
+
+use crate::{Map, Pair, Psbt};
+use crate::unsigned::{spent, transaction};
+use crate::wire::same_wire;
+use rattle_bitcoin::{
+    Address, PublicKey, ScriptClass, Transaction, TxIn, TxOut, classify_script, encode_der,
+    legacy_sighash, read_instruction, segwit_v0_sighash, sign_ecdsa, sign_schnorr,
+    tap_tweak_secret, taproot_sighash,
+};
+
+ghost { use Rattle.rattle_bitcoin.specs.Sighash as sighash };
+ghost { use Rattle.rattle_psbt.specs.Signer as signing };
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+
+/// Variable-time signing for public fixtures and disposable regtest keys only.
+/// Schnorr takes the internal secret before the BIP341 tweak and BIP340
+/// auxiliary randomness. Neither variant performs key derivation.
+#[derive(Drop)]
+pub enum Signer {
+    Ecdsa { secret: [u8; 32] },
+    Schnorr { secret: [u8; 32], aux: [u8; 32] },
+}
+
+fn ready(input: &Map, flag: u8) -> bool
+    ensures { result ≡ true → signing.Ready input.now flag }
+{
+    if input.get(&[7]).is_some() || input.get(&[8]).is_some() {
+        return false;
+    }
+    if let Some(declared) = input.get(&[3]) {
+        return same_wire(declared, &(flag as u32).to_le_bytes());
+    }
+    true
+}
+
+// The classifier checks m, n, the key count and the terminal CHECKMULTISIG.
+// Match a whole key push and require minimal pushes of compressed SEC keys.
+fn multisig(script: &[u8], key: [u8; 33]) -> bool {
+    if classify_script(script) != ScriptClass::Multisig {
+        return false;
+    }
+    let mut found = false;
+    let mut rest = script;
+    for _step in script {
+        if rest.is_empty() {
+            break;
+        }
+        let Some((_, literal, tail)) = read_instruction(rest, true) else { return false; };
+        if literal.len() >= 33 {
+            if literal.len() != 33 || PublicKey::parse(literal).is_none() {
+                return false;
+            }
+            if literal == &key {
+                found = true;
+            }
+        }
+        rest = tail;
+    }
+    found
+}
+
+fn ecdsa_digest(
+    tx: &Transaction, index: usize, input: &Map, output: &TxOut, key: PublicKey, flag: u32,
+) -> Option<[u8; 32]> {
+    let locking = output.script_pubkey.as_slice();
+    let script = if let Some(redeem) = input.get(&[4]) {
+        if redeem.len() > 520 || Address::p2sh(redeem).script_pubkey().as_slice() != locking {
+            return None;
+        }
+        redeem
+    } else {
+        locking
+    };
+    if let Some(witness) = input.get(&[5]) {
+        if witness.len() > 10_000 || Address::p2wsh(witness).script_pubkey().as_slice() != script
+            || !multisig(witness, key.compressed())
+        {
+            return None;
+        }
+        return segwit_v0_sighash(tx, index, witness, output.value, flag);
+    }
+    let code = Address::p2pkh(key, true).script_pubkey();
+    if Address::p2wpkh(key).script_pubkey().as_slice() == script {
+        return segwit_v0_sighash(tx, index, code.as_slice(), output.value, flag);
+    }
+    // BIP174 forbids any non-witness signature if a witness UTXO is present.
+    if input.get(&[1]).is_some() || input.get(&[0]).is_none() {
+        return None;
+    }
+    if script != code.as_slice() && !multisig(script, key.compressed()) {
+        return None;
+    }
+    legacy_sighash(tx, index, script, flag)
+}
+
+fn all_spent(maps: &[Map], inputs: &[TxIn]) -> Option<Vec<TxOut>>
+    ensures count { elim result [ Some v ↦ length v ≡ length inputs.now | None ↦ ⊤ ] }
+{
+    let mut outputs = Vec::new();
+    for input in inputs {
+        let map = maps.get(outputs.len())?;
+        outputs.push(spent(map, input.previous_output)?);
+    }
+    Some(outputs)
+}
+
+fn tap_secret(input: &Map, output: &TxOut, secret: [u8; 32]) -> Option<[u8; 32]> {
+    if input.get(&[4]).is_some() || input.get(&[5]).is_some() {
+        return None;
+    }
+    if let Some(internal) = input.get(&[0x17]) {
+        if internal != &PublicKey::from_secret(secret)?.x_only() {
+            return None;
+        }
+    }
+    let root = match input.get(&[0x18]) {
+        Some(bytes) => Some(*bytes.as_array::<32>()?),
+        None => None,
+    };
+    let tweaked = tap_tweak_secret(secret, root)?;
+    let address = Address::p2tr(PublicKey::from_secret(tweaked)?);
+    if address.script_pubkey().as_slice() != output.script_pubkey.as_slice() {
+        return None;
+    }
+    Some(tweaked)
+}
+
+fn signature(psbt: &Psbt, index: usize, signer: &Signer, flag: u8) -> Option<Pair>
+    ensures input { elim result [ Some _ ↦ index < length psbt.now.inputs | None ↦ ⊤ ] }
+    ensures size {
+        elim result [
+          | Some pair ↦ (9 ≤ length pair.value) × (length pair.value ≤ 73)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let input = psbt.inputs.as_slice().get(index)?;
+    if !ready(input, flag) {
+        return None;
+    }
+    let tx = transaction(psbt)?;
+    let point = tx.inputs.as_slice().get(index)?.previous_output;
+    let output = spent(input, point)?;
+    match signer {
+        Signer::Ecdsa { secret } => {
+            if flag == 0 { return None; }
+            let public = PublicKey::from_secret(*secret)?;
+            let digest = ecdsa_digest(&tx, index, input, &output, public, flag as u32)?;
+            let value = encode_der(sign_ecdsa(*secret, digest)?, flag);
+            let mut key = Vec::from([2]);
+            key.extend_from_bytes(&public.compressed());
+            Some(Pair { key, value })
+        }
+        Signer::Schnorr { secret, aux } => {
+            let tweaked = tap_secret(input, &output, *secret)?;
+            let prevouts = if flag >= 0x81 {
+                Vec::from([output])
+            } else {
+                all_spent(psbt.inputs.as_slice(), tx.inputs.as_slice())?
+            };
+            let digest = taproot_sighash(&tx, index, prevouts.as_slice(), flag, None, None)?;
+            let mut value = sign_schnorr(tweaked, &digest, *aux)?.to_vec();
+            if flag != 0 {
+                value.push(flag);
+            }
+            Some(Pair { key: Vec::from([0x13]), value })
+        }
+    }
+}
+
+fn permissions(old: u8, flag: u8) -> u8
+    ensures { result ≡ signing.permissions old flag }
+{
+    let inputs = if flag < 0x80 { old & 0xfe } else { old };
+    let outputs = if flag == 2 || flag == 0x82 { inputs } else { inputs & 0xfd };
+    if flag == 3 || flag == 0x83 { outputs | 4 } else { outputs }
+}
+
+fn restrict(global: &mut Map, flag: u8) -> bool {
+    for pair in global.pairs.as_mut_slice() {
+        if pair.key.as_slice() == &[6] {
+            let Some(current) = pair.value.as_mut_slice().get_mut(0) else { return false; };
+            *current = permissions(*current, flag);
+            return true;
+        }
+    }
+    // An absent field grants no modifications. Only SINGLE can change it.
+    let flags = permissions(0, flag);
+    flags == 0 || global.attach(&[6], &[flags])
+}
+
+impl Psbt {
+    /// Sign one input using compressed ECDSA or the Taproot key path.
+    /// Pass ALL, NONE or SINGLE, optionally with ANYONECANPAY, or DEFAULT
+    /// for Schnorr. SINGLE requires a matching output. A declared sighash
+    /// must match in all four bytes. Any failure leaves all maps unchanged.
+    pub fn sign(&mut self, index: usize, signer: &Signer, flag: u8) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+        ensures bounds { result ≡ true → index < length self.old.inputs }
+        ensures mode {
+            result ≡ true → (sighash.tap_flag flag ≡ true)
+                × (sighash.tap_output (length self.old.outputs) index flag ≡ true)
+        }
+        ensures outputs { self.new.outputs ≡ self.old.outputs }
+    {
+        if flag > 3 && (flag < 0x81 || flag > 0x83) {
+            return false;
+        }
+        if (flag == 3 || flag == 0x83) && index >= self.outputs.len() {
+            return false;
+        }
+        // Public map edits may have invalidated the funding transaction.
+        if self.encode().is_none() { return false; }
+        let Some(pair) = signature(self, index, signer, flag) else { return false; };
+        let mut candidate = crate::combine::duplicate(&*self);
+        let Some(input) = candidate.inputs.as_mut_slice().get_mut(index) else { return false; };
+        if !input.attach(pair.key.as_slice(), pair.value.as_slice()) {
+            return false;
+        }
+        if candidate.global.get(&[0]).is_none() && !restrict(&mut candidate.global, flag) {
+            return false;
+        }
+        if candidate.encode().is_none() { return false; }
+        *self = candidate;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Pair, Psbt, Signer, decode_base64};
+    use rattle_bitcoin::{Amount, Transaction, TxOut};
+
+    // BIP143 native P2WPKH, input 1. All keys here are published test data.
+    fn signer() -> Signer {
+        Signer::Ecdsa { secret: [
+            0x61, 0x9c, 0x33, 0x50, 0x25, 0xc7, 0xf4, 0x01,
+            0x2e, 0x55, 0x6c, 0x2a, 0x58, 0xb2, 0x50, 0x6e,
+            0x30, 0xb8, 0x51, 0x1b, 0x53, 0xad, 0xe9, 0x5e,
+            0xa3, 0x16, 0xfd, 0x8c, 0x32, 0x86, 0xfe, 0xb9,
+        ] }
+    }
+
+    fn sample() -> Option<Psbt> {
+        let raw = decode_base64(b"AQAAAAL/9/eIGoCZr6aUDULR5/Y2K+w4Fx6j7fQzVB205K2WnwAAAAAA7v///+9R4bgEzInRgtJ5ZVw6qJ6BWxswn+KH2bK1XVe5DsaKAQAAAAD/////AiAssgYAAAAAGXapFIKAs33zeNuZ9m+FyVp4Onasem1ZiKyQk1ENAAAAABl2qRQ73kLb7n5NvmohstUM4vAWf6qBWYisEQAAAA==")?;
+        let tx = Transaction::decode_legacy(raw.as_slice())?;
+        let mut psbt = Psbt::create_v2(&tx)?;
+        psbt.global.pairs.push(Pair { key: Vec::from([6]), value: Vec::from([0xfb]) });
+        let output = TxOut {
+            value: Amount::from_sat(600_000_000)?,
+            script_pubkey: decode_base64(b"ABQdDxcqDstIruG+HyaH0pY64z9xoQ==")?,
+        };
+        if !psbt.set_witness_utxo(1, &output) { return None; }
+        Some(psbt)
+    }
+
+    #[test]
+    fn bip143_partial_signature_and_bip370_permissions() -> u8 {
+        let Some(mut psbt) = sample() else { return 1; };
+        let signer = signer();
+        if !psbt.sign(1, &signer, 1) { return 2; }
+        let Some(key) = decode_base64(b"AgJUdsLoMYg2jaH/Pikuesr82zVmuwrSU/Yvxw8Hru5jVw==") else { return 3; };
+        let Some(expected) = decode_base64(b"MEQCIDYJ4XuE9qfTDIC/phC1tFQvMqig1UR6EvsTZtfwHMRKAiBXOpVMRRgzFWFAb5AwDo8zWPUZKNQ8ISqMrtAt5n7r7gE=") else { return 4; };
+        let Some(input) = psbt.inputs.as_slice().get(1) else { return 5; };
+        if input.get(key.as_slice()) != Some(expected.as_slice())
+            || psbt.global.get(&[6]) != Some([0xf8].as_slice())
+        {
+            return 6;
+        }
+        let Some(before) = psbt.encode() else { return 7; };
+        // A conflicting signature must not set Has SIGHASH_SINGLE.
+        if !psbt.sign(1, &signer, 1) || psbt.sign(1, &signer, 3) || psbt.encode() != Some(before) {
+            return 8;
+        }
+        0
+    }
+
+    #[test]
+    fn reject_wrong_mode_or_missing_input_without_edits() -> u8 {
+        let Some(mut psbt) = sample() else { return 1; };
+        let signer = signer();
+        let Some(before) = psbt.encode() else { return 2; };
+        if psbt.sign(2, &signer, 1) || psbt.sign(0, &signer, 1)
+            || psbt.sign(1, &signer, 0) || psbt.sign(1, &signer, 0x80)
+            || psbt.encode() != Some(before)
+        {
+            return 3;
+        }
+        if !psbt.set_sighash_type(1, 0x101) { return 4; }
+        let Some(before) = psbt.encode() else { return 5; };
+        if psbt.sign(1, &signer, 1) || psbt.encode() != Some(before) { return 6; }
+        0
+    }
+
+    #[test]
+    fn witness_utxo_forbids_legacy_even_with_the_full_transaction() -> u8 {
+        // Synthetic P2PKH funding transaction and spend using the BIP143 key hash.
+        let Some(raw) = decode_base64(b"cHNidP8BAHcBAAAAAX3zLthF5Blq6Cub6vSKg/Qaj9sLtCM0Xos2MlfLNE4eAAAAAAD/////AiAssgYAAAAAGXapFIKAs33zeNuZ9m+FyVp4Onasem1ZiKyQk1ENAAAAABl2qRQ73kLb7n5NvmohstUM4vAWf6qBWYisEQAAAAABAFUBAAAAAf/394gagJmvppQNQtHn9jYr7DgXHqPt9DNUHbTkrZafAAAAAADu////AQBGwyMAAAAAGXapFB0PFyoOy0iu4b4fJofSljrjP3GhiKwRAAAAAQEiAEbDIwAAAAAZdqkUHQ8XKg7LSK7hvh8mh9KWOuM/caGIrAAAAA==") else { return 1; };
+        let Some(mut psbt) = Psbt::decode(raw.as_slice()) else { return 2; };
+        if psbt.sign(0, &signer(), 1) || psbt.encode() != Some(raw) { return 3; }
+        let Some(input) = psbt.inputs.as_mut_slice().get_mut(0) else { return 4; };
+        let Some(witness) = input.pairs.pop() else { return 5; };
+        if witness.key.as_slice() != &[1] || !psbt.sign(0, &signer(), 1) { return 6; }
+        0
+    }
+}

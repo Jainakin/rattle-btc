@@ -1,0 +1,25 @@
+from Prim.Native.Nat use bit_and, bit_or, ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_psbt.specs.Update use lookup
+from Rattle.rattle_psbt.types use Map
+from native.Bool use eqb, ltb
+from std.Bool use cond, ◌||◌
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use none, some
+from std.Path use ◌≡◌
+
+-- A PSBT sighash field occupies four bytes, even though the wire
+-- signature commits to a mode selected with a single byte.
+abbrev pub Ready : Map → ℕ → Type 0
+Ready input flag =
+    (lookup [ 7 ] input.pairs ≡ none) × (lookup [ 8 ] input.pairs ≡ none)
+    × ((lookup [ 3 ] input.pairs ≡ none)
+        ⊎ (lookup [ 3 ] input.pairs ≡ some (little_endian 4 flag)))
+
+-- BIP370 only revokes permissions. SINGLE also records an input/output pair.
+abbrev pub permissions : ℕ → ℕ → ℕ
+permissions old flag =
+    let inputs = cond (ltb flag 128) (bit_and old 254) old in
+    let outputs = cond (eqb flag 2 || eqb flag 130) inputs (bit_and inputs 253) in
+    cond (eqb flag 3 || eqb flag 131) (bit_or outputs 4) outputs

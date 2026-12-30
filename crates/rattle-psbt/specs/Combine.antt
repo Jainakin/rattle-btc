@@ -1,0 +1,69 @@
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Traits.Cmp use equals_itself, text_total
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, Less, Ordering, is_eq, list_eq, nat_cmp, reversed, text_cmp
+from Rattle.rattle_psbt.specs.Update use lookup
+from Rattle.rattle_psbt.specs.Wire use Bytes, serialize
+from Rattle.rattle_psbt.types use Map, Pair, Psbt
+from native.Bool use eqb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Every field, including an unknown one, uses its whole key and value.
+abbrev pub entries : List Pair → List Pair → Option Map
+entries out [] = some (record { pairs = out })
+entries out (p ∷ rest) = elim (lookup p.key out) [
+  | none ↦ entries (out ++ [ p ]) rest
+  | some value ↦ cond (list_eq (λ x y. is_eq (nat_cmp x y)) value p.value)
+      (entries out rest) none
+]
+
+abbrev pub scopes : List Map → List Map → List Map → Option (List Map)
+scopes [] right out = cond (eqb (length right) 0) (some out) none
+scopes (_ ∷ _) [] _ = none
+scopes (x ∷ xs) (y ∷ ys) out = elim (entries x.pairs y.pairs) [
+  | none ↦ none
+  | some m ↦ scopes xs ys (out ++ [ m ])
+]
+
+abbrev pub ordered : Psbt → Psbt → Option Psbt
+ordered x y = elim (entries x.global.pairs y.global.pairs) [
+  | none ↦ none
+  | some global ↦ elim (scopes x.inputs y.inputs []) [
+      | none ↦ none
+      | some inputs ↦ elim (scopes x.outputs y.outputs []) [
+          | none ↦ none
+          | some outputs ↦ some (record { global = global; inputs = inputs; outputs = outputs })
+        ]
+    ]
+]
+
+abbrev pub orient : Psbt → Psbt → Ordering → Option Psbt
+orient x y Less = ordered x y
+orient x _ Equal = some x
+orient x y Greater = ordered y x
+
+abbrev pub merge : Psbt → Psbt → Option Psbt
+merge x y = orient x y (text_cmp (serialize x) (serialize y))
+
+pub idempotent : (x : Psbt) → merge x x ≡ some x
+idempotent x = ap (orient x x) (equals_itself text_total (serialize x))
+
+abbrev pub encoded : Option Psbt → Option Bytes
+encoded none = none
+encoded (some x) = some (serialize x)
+
+-- Equal encodings suffice in the tie case. No decoder injectivity assumption.
+swap : (x y : Psbt) (order : Ordering) → text_cmp (serialize x) (serialize y) ≡ order
+    → encoded (orient x y order) ≡ encoded (orient y x (reversed order))
+swap _ _ Less _ = refl
+swap _ _ Greater _ = refl
+swap x y Equal eq = ap some ((text_eq-eq (serialize x) (serialize y)).0 (ap is_eq eq))
+
+pub commutative : (x y : Psbt) → encoded (merge x y) ≡ encoded (merge y x)
+commutative x y =
+    swap x y (text_cmp (serialize x) (serialize y)) refl
+    ∙ ap (λ order. encoded (orient y x order)) (sym (text_total.antisymm (serialize y) (serialize x)))

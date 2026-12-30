@@ -1,0 +1,28 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_bitcoin.specs.Transaction use TxIn, TxOut
+from Rattle.rattle_psbt.specs.Funding use V2
+from Rattle.rattle_psbt.specs.Update use lookup
+from Rattle.rattle_psbt.types use Map
+from native.Bool use eqb
+from std.Bool use Bool, cond, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- A zero maximum means no input requested that kind of lock.
+abbrev pub choose : ℕ → ℕ → Bool → Bool → ℕ → Option ℕ
+choose height time can_height can_time fallback =
+    cond (eqb height 0 && eqb time 0) (some fallback)
+      (cond can_height (some height) (cond can_time (some time) none))
+
+abbrev pub Input : Map → TxIn → Type 0
+Input m x =
+    V2 m x.previous_output × (x.script_sig ≡ []) × (x.witness ≡ [])
+    × (((lookup [ 16 ] m.pairs ≡ none) × (x.sequence ≡ 4294967295))
+        ⊎ (lookup [ 16 ] m.pairs ≡ some (little_endian 4 x.sequence)))
+
+abbrev pub Output : Map → TxOut → Type 0
+Output m x = (lookup [ 3 ] m.pairs ≡ some (little_endian 8 x.value))
+    × (lookup [ 4 ] m.pairs ≡ some x.script_pubkey)
