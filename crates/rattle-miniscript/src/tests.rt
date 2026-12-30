@@ -36,3 +36,16 @@ fn complete_fragments() -> u8 {
     }
     0
 }
+
+#[test]
+fn signed_policy_paths() -> u8 {
+    let a = b"and(pk(0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798),after(144))";
+    let expected: &[u8] = b"and_v(v:pk(0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798),after(144))";
+    let Some(p) = crate::Policy::parse(Context::SegwitV0, a) else { return 1; };
+    let Some(out) = p.compile() else { return 2; };
+    if out.script_size() != 39 || print(out.script()).as_slice() != expected { return 3; }
+    let Some(unsafe_path) = crate::Policy::parse(Context::SegwitV0, b"after(144)") else { return 4; };
+    if unsafe_path.compile().is_some() { return 5; }
+    if crate::Policy::parse(Context::Tap, b"or(0@older(1),older(2))").is_some() { return 6; }
+    0
+}

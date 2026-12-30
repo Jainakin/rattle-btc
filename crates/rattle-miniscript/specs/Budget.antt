@@ -1,0 +1,20 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.rattle_miniscript.types use Context
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, ◌&&◌
+
+-- A numeric opcode or a length byte and a signed-magnitude u32 operand.
+abbrev pub push_size : ℕ → ℕ
+push_size n = cond (leb n 16) 1
+    (cond (ltb n 128) 2 (cond (ltb n 32768) 3
+        (cond (ltb n 8388608) 4 (cond (ltb n 2147483648) 5 6))))
+
+abbrev pub redeem_prefix : ℕ → ℕ
+redeem_prefix size = cond (ltb size 76) 1 (cond (ltb size 256) 2 3)
+
+abbrev pub fits : Context → ℕ → ℕ → ℕ → ℕ → Bool
+fits Context.Legacy size ops stack sig_bytes =
+    leb size 520 && leb ops 201 && leb stack 1000
+    && leb (sig_bytes + redeem_prefix size + size) 1650
+fits Context.SegwitV0 size ops stack _ = leb size 3600 && leb ops 201 && leb stack 100
+fits Context.Tap size _ peak _ = leb size 329482 && leb peak 1000

@@ -1,0 +1,30 @@
+use crate::{Form, Kind};
+
+ghost { use Rattle.rattle_miniscript.specs.Semantics as semantics };
+
+fn origin(form: Form) -> Kind
+    ensures { result ≡ semantics.origin form }
+{
+    match form {
+        Form::Pk => Kind::Key,
+        Form::Bare => Kind::Key,
+        Form::After => Kind::After,
+        Form::Older => Kind::Older,
+        Form::Sha256 => Kind::Sha256,
+        Form::Hash256 => Kind::Hash256,
+        Form::Ripemd160 => Kind::Ripemd160,
+        Form::Hash160 => Kind::Hash160,
+        Form::One => Kind::Trivial,
+        Form::Zero => Kind::Unsatisfiable,
+        Form::AndV(_) => Kind::Or,
+        Form::OrD(_, _) => Kind::Or,
+        Form::OrB(_) => Kind::Or,
+        Form::OrI(_) => Kind::Or,
+        Form::First(_) => Kind::First,
+        Form::Next(_, _) => Kind::Next,
+        Form::Multi => Kind::First,
+        Form::MultiA => Kind::First,
+        Form::AddKey => Kind::Next,
+        Form::End => Kind::End,
+    }
+}

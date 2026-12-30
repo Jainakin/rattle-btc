@@ -1,0 +1,157 @@
+//! Each open combinator owns its relative weight until its last child closes.
+use crate::{Context, Item, Kind};
+use crate::literal::{atom, expect, key, number, word};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy)]
+enum Group {
+    Pair(Kind),
+    Thresh(usize),
+}
+
+#[derive(Drop)]
+struct Frame {
+    group: Group,
+    odds: usize,
+    count: usize,
+    digits: Vec<u8>,
+}
+
+fn weight(name: &[u8]) -> Option<(usize, &[u8])> {
+    for i in 0..name.len() {
+        if name[i] == b'@' {
+            let (digits, tail) = name.split_at(i);
+            let odds = number(digits)?;
+            if odds > u32::MAX as usize { return None; }
+            return Some((odds, expect(tail, b'@')?));
+        }
+    }
+    Some((1, name))
+}
+
+fn emit(code: &mut Vec<Item>, kind: Kind, odds: usize, value: usize) {
+    code.push(Item { kind, text: Vec::new(), value, odds });
+}
+
+fn head<'a>(
+    ctx: Context, text: &'a [u8], weighted: bool,
+    seen: &mut BTreeSet<Vec<u8>>, code: &mut Vec<Item>,
+) -> Option<(&'a [u8], Option<Frame>)> {
+    let (prefix, tail) = word(text);
+    let (odds, name) = if weighted { weight(prefix)? } else { (1, prefix) };
+    if name == b"TRIVIAL" || name == b"UNSATISFIABLE" {
+        let kind = if name == b"TRIVIAL" { Kind::Trivial } else { Kind::Unsatisfiable };
+        emit(code, kind, odds, 0);
+        return Some((tail, None));
+    }
+    let body = expect(tail, b'(')?;
+    if name == b"and" || name == b"or" {
+        let kind = if name == b"and" { Kind::And } else { Kind::Or };
+        let frame = Frame { group: Group::Pair(kind), odds, count: 0, digits: Vec::new() };
+        return Some((body, Some(frame)));
+    }
+    let (payload, tail) = word(body);
+    if name == b"thresh" {
+        let k = number(payload)?;
+        if k > u32::MAX as usize { return None; }
+        let frame = Frame { group: Group::Thresh(k), odds, count: 0, digits: payload.to_vec() };
+        return Some((expect(tail, b',')?, Some(frame)));
+    }
+    let (kind, value, rest) = if name == b"pk" {
+        let rest = expect(tail, b')')?;
+        let point = key(ctx, payload)?;
+        let id = if ctx == Context::Tap {
+            point.x_only().to_vec()
+        } else {
+            point.compressed().to_vec()
+        };
+        if !seen.insert(id) { return None; }
+        (Kind::Key, 0, rest)
+    } else {
+        let (kind, value) = if name == b"after" {
+            (Kind::After, number(payload)?)
+        } else if name == b"older" {
+            (Kind::Older, number(payload)?)
+        } else if name == b"sha256" {
+            (Kind::Sha256, 0)
+        } else if name == b"hash256" {
+            (Kind::Hash256, 0)
+        } else if name == b"ripemd160" {
+            (Kind::Ripemd160, 0)
+        } else if name == b"hash160" {
+            (Kind::Hash160, 0)
+        } else {
+            return None;
+        };
+        let (_, rest) = atom(ctx, name, body)?;
+        (kind, value, rest)
+    };
+    code.push(Item { kind, text: payload.to_vec(), value, odds });
+    Some((rest, None))
+}
+
+pub(crate) fn read(ctx: Context, text: &[u8]) -> Option<Vec<Item>> {
+    let mut code = Vec::new();
+    let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
+    let mut pending = Vec::<Frame>::new();
+    let mut rest = text;
+    let mut child = true;
+    // Each pass consumes a nonempty head or one delimiter.
+    for _step in text {
+        if child {
+            let weighted = if let Some(parent) = pending.as_slice().last() {
+                match parent.group {
+                    Group::Pair(kind) => matches!(kind, Kind::Or),
+                    Group::Thresh(_) => false,
+                }
+            } else {
+                false
+            };
+            let (tail, frame) = head(ctx, rest, weighted, &mut seen, &mut code)?;
+            rest = tail;
+            if let Some(frame) = frame {
+                pending.push(frame);
+            } else {
+                child = false;
+            }
+        } else {
+            let mut frame = pending.pop()?;
+            frame.count = frame.count.checked_add(1)?;
+            if let Group::Thresh(k) = frame.group {
+                if frame.count == 1 {
+                    let text = frame.digits.as_slice().to_vec();
+                    code.push(Item { kind: Kind::First, text, value: k, odds: 1 });
+                } else {
+                    emit(&mut code, Kind::Next, 1, 0);
+                }
+            }
+            let (delimiter, tail) = rest.split_first()?;
+            if *delimiter == b',' {
+                if let Group::Pair(_) = frame.group {
+                    if frame.count == 2 { return None; }
+                }
+                pending.push(frame);
+                child = true;
+            } else if *delimiter == b')' {
+                match frame.group {
+                    Group::Pair(kind) => {
+                        if frame.count != 2 { return None; }
+                        emit(&mut code, kind, frame.odds, 0);
+                    }
+                    Group::Thresh(k) => {
+                        if frame.count < k { return None; }
+                        emit(&mut code, Kind::End, frame.odds, frame.count);
+                    }
+                }
+            } else {
+                return None;
+            }
+            rest = tail;
+        }
+        if rest.is_empty() {
+            if child || !pending.is_empty() { return None; }
+            return Some(code);
+        }
+    }
+    None
+}

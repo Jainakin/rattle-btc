@@ -1,9 +1,31 @@
-//! Context byte, then ASCII. Return the base and properties, LF and the printed fragment.
+//! ASCII request following an operation byte. Ops 0..2 return the type,
+//! LF and lossless text. Ops 3..5 return the u64 BE script size and text.
+//! Op 6 returns the P2WSH wire item and weight bounds as two u64 BE fields.
 use std::io::{self, Read};
-use rattle_miniscript::{Base, Context, parse, print};
+use rattle_miniscript::{Base, Context, Policy, parse, print};
 
 fn check(request: &[u8]) -> Option<Vec<u8>> {
     let (tag, text) = request.split_first()?;
+    if *tag >= 3 {
+        let ctx = match *tag {
+            3 => Context::Legacy,
+            4 => Context::SegwitV0,
+            5 => Context::Tap,
+            6 => Context::SegwitV0,
+            _ => return None,
+        };
+        let policy = Policy::parse(ctx, text)?;
+        let compiled = policy.compile()?;
+        if *tag == 6 {
+            let (items, wu) = compiled.p2wsh_witness_bound()?;
+            let mut out = (items as u64).to_be_bytes().to_vec();
+            out.extend_from_bytes(&(wu as u64).to_be_bytes());
+            return Some(out);
+        }
+        let mut out = (compiled.script_size() as u64).to_be_bytes().to_vec();
+        out.extend_from_bytes(print(compiled.script()).as_slice());
+        return Some(out);
+    }
     let ctx = match *tag {
         0 => Context::Legacy,
         1 => Context::SegwitV0,

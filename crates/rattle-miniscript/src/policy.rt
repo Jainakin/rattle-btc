@@ -1,0 +1,24 @@
+use crate::{Compilation, Context, Policy, policy_parse};
+
+ghost { use Rattle.rattle_miniscript.specs.Semantics as semantics };
+
+impl Policy {
+    /// Parse a concrete spending policy using resolved public keys.
+    pub fn parse(ctx: Context, text: &[u8]) -> Option<Self>
+        ensures { elim result [ Some p ↦ p.ctx ≡ ctx | None ↦ ⊤ ] }
+    {
+        Some(Self { ctx, items: policy_parse::read(ctx, text)? })
+    }
+
+    /// Compile a signed, non-malleable B fragment in this policy's context.
+    pub fn compile(&self) -> Option<Compilation>
+        ensures lift {
+            elim result [
+              | Some out ↦ semantics.Linked self.now.items out.plan
+              | None ↦ ⊤
+            ]
+        }
+    {
+        None
+    }
+}

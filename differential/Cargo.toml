@@ -21,6 +21,7 @@ default-features = false
 [dev-dependencies.miniscript]
 git = "https://github.com/rust-bitcoin/rust-miniscript"
 rev = "783da445c66e72ffd956be8d3c9de5f776e2cde4"
+features = ["compiler"]
 default-features = false
 
 [dev-dependencies.psbt-v2]
