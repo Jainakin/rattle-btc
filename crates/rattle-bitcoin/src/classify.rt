@@ -104,29 +104,29 @@ fn null_data(bytes: &[u8]) -> bool
     *op == opcodes::OP_RETURN && is_push_only(rest)
 }
 
-fn key(data: &[u8]) -> bool
-    ensures { result ≡ solver.key data.now }
+fn key(literal: &[u8]) -> bool
+    ensures { result ≡ solver.key literal.now }
 {
-    (data.len() == 33 && (data[0] == 2 || data[0] == 3))
-        || (data.len() == 65 && (data[0] == 4 || data[0] == 6 || data[0] == 7))
+    (literal.len() == 33 && (literal[0] == 2 || literal[0] == 3))
+        || (literal.len() == 65 && (literal[0] == 4 || literal[0] == 6 || literal[0] == 7))
 }
 
 fn pubkey(bytes: &[u8]) -> bool
     ensures { result ≡ solver.pubkey bytes.now }
 {
-    let Some((op, data, rest)) = read_instruction(bytes, false) else { return false; };
-    (op == 33 || op == 65) && key(data) && rest.len() == 1 && rest[0] == opcodes::OP_CHECKSIG
+    let Some((op, literal, rest)) = read_instruction(bytes, false) else { return false; };
+    (op == 33 || op == 65) && key(literal) && rest.len() == 1 && rest[0] == opcodes::OP_CHECKSIG
 }
 
 // Zero rejects every encoding outside the minimal range 1..=20.
-fn count(op: u8, data: &[u8]) -> u8
-    ensures { result ≡ solver.count op data.now }
+fn count(op: u8, literal: &[u8]) -> u8
+    ensures { result ≡ solver.count op literal.now }
 {
     if small(op) {
         return op - (opcodes::OP_1 - 1);
     }
-    if op == 1 && data.len() == 1 && data[0] >= 17 && data[0] <= 20 {
-        return data[0];
+    if op == 1 && literal.len() == 1 && literal[0] >= 17 && literal[0] <= 20 {
+        return literal[0];
     }
     0
 }
@@ -134,8 +134,8 @@ fn count(op: u8, data: &[u8]) -> u8
 fn multisig(bytes: &[u8]) -> bool
     ensures { result ≡ solver.multisig bytes.now }
 {
-    let Some((op, data, rest)) = read_instruction(bytes, false) else { return false; };
-    let required = count(op, data);
+    let Some((op, literal, rest)) = read_instruction(bytes, false) else { return false; };
+    let required = count(op, literal);
     required > 0 && keys(rest, required, 0)
 }
 
@@ -143,11 +143,11 @@ fn keys(bytes: &[u8], required: u8, seen: u8) -> bool
     ensures { result ≡ solver.keys (suc (20 - seen)) bytes.now required seen }
 {
     // Core permits nonminimal pushes for the keys themselves.
-    let Some((op, data, rest)) = read_instruction(bytes, false) else { return false; };
-    if key(data) {
+    let Some((op, literal, rest)) = read_instruction(bytes, false) else { return false; };
+    if key(literal) {
         return seen < 20 && keys(rest, required, seen + 1);
     }
-    required <= seen && count(op, data) == seen
+    required <= seen && count(op, literal) == seen
         && rest.len() == 1 && rest[0] == opcodes::OP_CHECKMULTISIG
 }
 

@@ -57,10 +57,10 @@ pubkey xs = elim (read xs false) [
 
 -- Only OP_1..OP_16 and single-byte pushes of 17..20 are minimal positive counts.
 abbrev pub count : ℕ → List ℕ → ℕ
-count op data =
-    let n = byte data 0 in
+count op literal =
+    let n = byte literal 0 in
     cond (small op) (op - 80)
-      (cond (eqb op 1 && eqb (length data) 1 && leb 17 n && leb n 20) n 0)
+      (cond (eqb op 1 && eqb (length literal) 1 && leb 17 n && leb n 20) n 0)
 
 -- Room for at most twenty keys and the terminating count.
 abbrev pub keys : ℕ → List ℕ → ℕ → ℕ → Bool

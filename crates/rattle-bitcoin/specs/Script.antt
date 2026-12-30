@@ -21,15 +21,15 @@ opcode (first ∷ more) =
         (cond (eqb (length more) 0 && eqb first 129) 79 (prefix (1 + length more)))
 
 abbrev pub push : Bytes → Option Bytes
-push data =
-    let op = opcode data in
-    let n = length data in
+push literal =
+    let op = opcode literal in
+    let n = length literal in
     cond (ltb 4294967295 n) none
       (some (cond (ltb 78 op) [ op ]
-        (cond (ltb op 76) (op ∷ data)
-          (cond (eqb op 76) (76 ∷ n ∷ data)
-            (cond (eqb op 77) (77 ∷ (little_endian 2 n ++ data))
-                              (78 ∷ (little_endian 4 n ++ data)))))))
+        (cond (ltb op 76) (op ∷ literal)
+          (cond (eqb op 76) (76 ∷ n ∷ literal)
+            (cond (eqb op 77) (77 ∷ (little_endian 2 n ++ literal))
+                              (78 ∷ (little_endian 4 n ++ literal)))))))
 
 abbrev pub sized : ℕ → Bytes → Option (ℕ × Bytes)
 sized width body = cond (leb width (length body))
@@ -48,9 +48,9 @@ read (op ∷ body) strict =
       (elim (header op body) [
         | none ↦ none
         | some pair ↦
-          let data = take pair.0 pair.1 in
-          cond (leb pair.0 (length pair.1) && (not strict || eqb op (opcode data)))
-              (some (op, data, drop pair.0 pair.1)) none
+          let literal = take pair.0 pair.1 in
+          cond (leb pair.0 (length pair.1) && (not strict || eqb op (opcode literal)))
+              (some (op, literal, drop pair.0 pair.1)) none
       ])
 
 -- A successful read consumes at least one byte. One step per input byte

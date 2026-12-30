@@ -19,12 +19,12 @@ fn literal_prefix(size: usize) -> u8
     OP_PUSHDATA4
 }
 
-fn push_opcode(data: &[u8]) -> u8
-    ensures { result ≡ script.opcode data.now }
-    ensures one_byte { result ≡ 76 → length data.now ≤ 255 }
-    ensures two_bytes { result ≡ 77 → length data.now ≤ 65535 }
+fn push_opcode(literal: &[u8]) -> u8
+    ensures { result ≡ script.opcode literal.now }
+    ensures one_byte { result ≡ 76 → length literal.now ≤ 255 }
+    ensures two_bytes { result ≡ 77 → length literal.now ≤ 65535 }
 {
-    let Some((first, more)) = data.split_first() else { return OP_0; };
+    let Some((first, more)) = literal.split_first() else { return OP_0; };
     if more.is_empty() {
         if *first >= 1 && *first <= 16 {
             return OP_1 + (*first - 1);
@@ -33,19 +33,19 @@ fn push_opcode(data: &[u8]) -> u8
             return OP_1NEGATE;
         }
     }
-    literal_prefix(data.len())
+    literal_prefix(literal.len())
 }
 
 /// Use the shortest encoding that pushes these exact bytes. A length above
 /// u32::MAX has no Script encoding. Execution limits are separate.
-pub fn encode_push(data: &[u8]) -> Option<Vec<u8>>
-    ensures minimal { result ≡ script.push data.now }
+pub fn encode_push(literal: &[u8]) -> Option<Vec<u8>>
+    ensures minimal { result ≡ script.push literal.now }
 {
-    let size = data.len();
+    let size = literal.len();
     if size > u32::MAX as usize {
         return None;
     }
-    let op = push_opcode(data);
+    let op = push_opcode(literal);
     let mut bytes = Vec::from([op]);
     if op > OP_PUSHDATA4 {
         return Some(bytes);
@@ -57,7 +57,7 @@ pub fn encode_push(data: &[u8]) -> Option<Vec<u8>>
     } else if op == OP_PUSHDATA4 {
         bytes.extend_from_bytes(&(size as u32).to_le_bytes());
     }
-    bytes.extend_from_bytes(data);
+    bytes.extend_from_bytes(literal);
     Some(bytes)
 }
 
@@ -110,11 +110,11 @@ pub fn read_instruction(bytes: &[u8], require_minimal: bool) -> Option<(u8, &[u8
         return Some((op, &[], body));
     }
     let (size, payload) = header(op, body)?;
-    let (data, rest) = payload.split_at_checked(size)?;
-    if require_minimal && op != push_opcode(data) {
+    let (literal, rest) = payload.split_at_checked(size)?;
+    if require_minimal && op != push_opcode(literal) {
         return None;
     }
-    Some((op, data, rest))
+    Some((op, literal, rest))
 }
 
 fn scan(bytes: &[u8], strict: bool, pushes: bool) -> bool
@@ -187,8 +187,8 @@ mod tests {
     #[test]
     fn one_instruction_leaves_the_exact_tail() -> u8 {
         let bytes = [OP_PUSHDATA1, 2, 0xab, 0xcd, 0x51, 0x4e];
-        let Some((op, data, rest)) = read_instruction(&bytes, false) else { return 1; };
-        if op != OP_PUSHDATA1 || !matches!(data, [0xab, 0xcd]) || !matches!(rest, [0x51, 0x4e]) {
+        let Some((op, literal, rest)) = read_instruction(&bytes, false) else { return 1; };
+        if op != OP_PUSHDATA1 || !matches!(literal, [0xab, 0xcd]) || !matches!(rest, [0x51, 0x4e]) {
             return 2;
         }
         if read_instruction(&bytes, true).is_some() || is_well_formed(&bytes, false) {
