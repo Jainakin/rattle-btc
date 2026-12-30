@@ -1,0 +1,105 @@
+//! A field may be empty at the end of a buffer, never beyond it.
+
+ghost { from Rattle.core.specs.Sequences.Slice use Gets, GetsOr };
+
+/// Borrow exactly `count` bytes at `offset`, or return `None` if they do not fit.
+pub fn read_bytes(input: &[u8], offset: usize, count: usize) -> Option<&[u8]>
+    ensures {
+        Gets (offset + count ≤ length input.now)
+            (λ part. (length part.now ≡ count) × (part.now ≡ take count (drop offset input.now)))
+            result
+    }
+{
+    let len = input.len();
+    if offset > len || count > len - offset {
+        return None;
+    }
+    Some(input.split_at(offset).1.split_at(count).0)
+}
+
+/// Write the full field and return the next offset. On failure no byte changes.
+pub fn write_bytes(output: &mut [u8], offset: usize, bytes: &[u8]) -> Option<usize>
+    ensures size { length output.new ≡ length output.old }
+    ensures field {
+        let count = length bytes.now in
+        let rest = drop offset output.old in
+        GetsOr (offset + count ≤ length output.old)
+            (λ next. (next ≡ offset + count)
+                × (output.new ≡ take offset output.old ++ (bytes.now ++ drop count rest)))
+            (output.new ≡ output.old) result
+    }
+{
+    let len = output.len();
+    let count = bytes.len();
+    if offset > len || count > len - offset {
+        return None;
+    }
+    let rest = output.split_at_mut(offset).1;
+    rest.split_at_mut(count).0.copy_from_slice(bytes);
+    Some(offset + count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{read_bytes, write_bytes};
+
+    #[test]
+    fn reads_exact_ranges() -> u8 {
+        let input = [0xaa, 0, 0xff, 0xbb];
+        if matches!(read_bytes(&input, 1, 2), Some([0, 0xff]))
+            && matches!(read_bytes(&input, 2, 2), Some([0xff, 0xbb]))
+            && matches!(read_bytes(&input, 4, 0), Some([]))
+            && matches!(read_bytes(&[], 0, 0), Some([]))
+        {
+            0
+        } else {
+            1
+        }
+    }
+
+    #[test]
+    fn rejects_short_and_overflowing_reads() -> u8 {
+        let input = [7, 8];
+        if read_bytes(&input, 1, 2).is_none()
+            && read_bytes(&input, 3, 0).is_none()
+            && read_bytes(&input, 1, usize::MAX).is_none()
+            && read_bytes(&input, usize::MAX, 1).is_none()
+        {
+            0
+        } else {
+            1
+        }
+    }
+
+    #[test]
+    fn writes_only_the_field_and_returns_the_next_offset() -> u8 {
+        let mut output = [0xaa, 1, 2, 0xbb];
+        if matches!(write_bytes(&mut output, 1, &[0, 0xff]), Some(3))
+            && matches!(output, [0xaa, 0, 0xff, 0xbb])
+            && matches!(write_bytes(&mut output, 3, &[9]), Some(4))
+            && matches!(write_bytes(&mut output, 4, &[]), Some(4))
+            && matches!(output, [0xaa, 0, 0xff, 9])
+            && matches!(write_bytes(&mut [], 0, &[]), Some(0))
+        {
+            0
+        } else {
+            1
+        }
+    }
+
+    #[test]
+    fn failed_writes_leave_the_buffer_unchanged() -> u8 {
+        let mut output = [7, 8];
+        if write_bytes(&mut output, 1, &[0, 1]).is_none()
+            && matches!(output, [7, 8])
+            && write_bytes(&mut output, 3, &[]).is_none()
+            && matches!(output, [7, 8])
+            && write_bytes(&mut output, usize::MAX, &[9]).is_none()
+            && matches!(output, [7, 8])
+        {
+            0
+        } else {
+            1
+        }
+    }
+}

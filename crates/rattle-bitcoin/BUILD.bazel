@@ -1,4 +1,4 @@
-load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 rattle_library(
     name = "rattle_bitcoin",
@@ -8,5 +8,13 @@ rattle_library(
         "//crates/rattle-coinselect:__pkg__",
         "//crates/rattle-miniscript:__pkg__",
         "//crates/rattle-psbt:__pkg__",
+        "//differential:__pkg__",
     ],
+    deps = ["@rattle//library/std"],
+)
+
+rattle_test(
+    name = "serialization_test",
+    size = "small",
+    crate = ":rattle_bitcoin",
 )

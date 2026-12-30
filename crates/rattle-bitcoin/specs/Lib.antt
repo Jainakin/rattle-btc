@@ -1,0 +1,31 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub encode : ℕ → List ℕ
+encode n =
+    cond (ltb n 253) [ n ]
+      (cond (ltb n 65536) (253 ∷ little_endian 2 n)
+        (cond (ltb n 4294967296) (254 ∷ little_endian 4 n)
+          (255 ∷ little_endian 8 n)))
+
+abbrev pub fixed : ℕ → List ℕ → Option ℕ
+fixed width bytes = cond (eqb (length bytes) width) (some (of_little_endian bytes)) none
+
+abbrev pub wide : (width minimum : ℕ) → List ℕ → Option ℕ
+wide width minimum bytes = elim (fixed width bytes) [
+  | none ↦ none
+  | some n ↦ cond (ltb n minimum) none (some n)
+]
+
+abbrev pub decode : List ℕ → Option ℕ
+decode [] = none
+decode (tag ∷ body) =
+    cond (ltb tag 253) (cond (eqb (length body) 0) (some tag) none)
+      (cond (eqb tag 253) (wide 2 253 body)
+        (cond (eqb tag 254) (wide 4 65536 body)
+          (cond (eqb tag 255) (wide 8 4294967296 body) none)))
