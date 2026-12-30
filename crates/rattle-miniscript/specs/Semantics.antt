@@ -1,0 +1,92 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌
+from Rattle.rattle_miniscript.types use Form, Item, Kind
+from native.Bool use leb
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- Lift the emitted BIP 379 fragment constructors. v:, s:, a:, n:, j:,
+-- l: (or_i with false) and t: (and_v with true) preserve authorization.
+-- Both child orders implement the same commutative connective.
+abbrev pub origin : Form → Kind
+origin Form.Pk = Kind.Key
+origin Form.Bare = Kind.Key
+origin Form.After = Kind.After
+origin Form.Older = Kind.Older
+origin Form.Sha256 = Kind.Sha256
+origin Form.Hash256 = Kind.Hash256
+origin Form.Ripemd160 = Kind.Ripemd160
+origin Form.Hash160 = Kind.Hash160
+origin Form.One = Kind.Trivial
+origin Form.Zero = Kind.Unsatisfiable
+origin (Form.AndV _) = Kind.And
+origin (Form.OrD _ _) = Kind.Or
+origin (Form.OrB _) = Kind.Or
+origin (Form.OrI _) = Kind.Or
+origin (Form.First _) = Kind.First
+origin (Form.Next _ _) = Kind.Next
+origin Form.Multi = Kind.First
+origin Form.MultiA = Kind.First
+origin Form.AddKey = Kind.Next
+origin Form.End = Kind.End
+
+-- A plan selects a constructor for every policy operation. Operands
+-- come directly from the policy, never from a planner-supplied string.
+abbrev pub Linked : List Item → List Form → Type 0
+Linked [] [] = Unit {0}
+Linked [] (_ ∷ _) = ⊥
+Linked (_ ∷ _) [] = ⊥
+Linked (i ∷ items) (f ∷ plan) = (origin f ≡ i.kind) × Linked items plan
+
+abbrev pub Facts : Type 0
+Facts = Kind → Bytes → Bool
+
+abbrev pub Values : Type 0
+Values = List (ℕ × ℕ)
+
+abbrev pub bit : Bool → ℕ
+bit b = cond b 1 0
+
+abbrev pub decimal : Bytes → ℕ
+decimal bytes = foldl (λ n digit. 10 * n + (digit - 48)) 0 bytes
+
+-- An ordinary value is a bit. A pending threshold holds the count and k.
+-- The same numeric k is read from the literal printed by the assembler.
+abbrev pub act : Facts → Kind → Bytes → Values → Values
+act _ Kind.Trivial _ s = (1, 0) ∷ s
+act _ Kind.Unsatisfiable _ s = (0, 0) ∷ s
+act _ Kind.And _ (y ∷ x ∷ s) = (bit (leb 1 x.0 && leb 1 y.0), 0) ∷ s
+act _ Kind.Or _ (y ∷ x ∷ s) = (bit (leb 1 x.0 || leb 1 y.0), 0) ∷ s
+act _ Kind.First bytes (x ∷ s) = (x.0, decimal bytes) ∷ s
+act _ Kind.Next _ (y ∷ x ∷ s) = (x.0 + y.0, x.1) ∷ s
+act _ Kind.End _ (x ∷ s) = (bit (leb x.1 x.0), 0) ∷ s
+act _ Kind.And _ _ = []
+act _ Kind.Or _ _ = []
+act _ Kind.First _ _ = []
+act _ Kind.Next _ _ = []
+act _ Kind.End _ _ = []
+act facts k bytes s = (bit (facts k bytes), 0) ∷ s
+
+abbrev pub policy : Facts → List Item → Values → Values
+policy _ [] stack = stack
+policy facts (i ∷ items) stack = policy facts items (act facts i.kind i.text stack)
+
+abbrev pub miniscript : Facts → List Item → List Form → Values → Values
+miniscript _ [] _ stack = stack
+miniscript _ (_ ∷ _) [] _ = []
+miniscript facts (i ∷ items) (f ∷ plan) stack =
+    miniscript facts items plan (act facts (origin f) i.text stack)
+
+-- Universal equivalence, including arbitrary threshold counts and nesting.
+pub equivalent : (items : List Item) (plan : List Form) → Linked items plan
+    → (facts : Facts) (stack : Values)
+    → miniscript facts items plan stack ≡ policy facts items stack
+equivalent [] [] _ _ _ = refl
+equivalent [] (_ ∷ _) impossible _ _ = absurd impossible
+equivalent (_ ∷ _) [] impossible _ _ = absurd impossible
+equivalent (i ∷ items) (f ∷ plan) linked facts stack =
+    ap (λ k. miniscript facts items plan (act facts k i.text stack)) linked.0
+    ∙ equivalent items plan linked.1 facts (act facts i.kind i.text stack)

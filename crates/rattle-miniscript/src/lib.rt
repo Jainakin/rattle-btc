@@ -1,11 +1,17 @@
 #![total]
 
+mod assemble;
+mod budget;
 mod literal;
+mod planner;
+mod policy;
+mod policy_parse;
 mod rules;
 mod syntax;
 mod typing;
 
 ghost { use Rattle.rattle_miniscript.specs.Program as program };
+ghost { use Rattle.rattle_miniscript.specs.Budget as limits };
 
 /// BIP 379 specifies SegWit v0 and Tap. Legacy uses the pre-SegWit
 /// key forms and does not have consensus MINIMALIF.
@@ -127,3 +133,79 @@ pub fn print(m: &Miniscript) -> Vec<u8>
 
 #[cfg(test)]
 mod tests;
+
+// The parser records a postfix instruction for each leaf and combinator.
+// First, Next and End delimit an incremental k-of-n sum.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Key, After, Older, Sha256, Hash256, Ripemd160, Hash160,
+    Trivial, Unsatisfiable, And, Or, First, Next, End,
+}
+
+#[derive(Drop)]
+struct Item {
+    kind: Kind,
+    text: Vec<u8>,
+    value: usize,
+    odds: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Adapt {
+    Plain, L, NL, J, NJ, LTV,
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    Pk, Bare, After, Older, Sha256, Hash256, Ripemd160, Hash160, One, Zero,
+    AndV(bool), OrD(bool, Adapt), OrB(bool), OrI(bool),
+    First(Adapt), Next(Adapt, bool), Multi, MultiA, AddKey, End,
+}
+
+#[derive(Drop)]
+pub struct Policy {
+    ctx: Context,
+    items: Vec<Item>,
+}
+
+#[derive(Drop)]
+pub struct Compilation {
+    script: Miniscript,
+    script_size: usize,
+    plan: Vec<Form>,
+    arguments: usize,
+}
+
+impl Compilation {
+    pub fn script(&self) -> &Miniscript
+        ensures { result.now ≡ self.now.script }
+    {
+        &self.script
+    }
+
+    /// Upper bounds for a P2WSH witness (wire items, weight units).
+    /// Count the script and its length prefix, plus up to 73 bytes per
+    /// argument and a one-byte length for each. No marker or flag here.
+    pub fn p2wsh_witness_bound(&self) -> Option<(usize, usize)>
+        ensures {
+            elim result [
+              | Some b ↦ (b.0 ≡ self.now.arguments + 1)
+                  × (b.1 ≡ limits.witness self.now.script_size self.now.arguments)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if self.script.ctx != Context::SegwitV0 || self.arguments > 100
+            || self.script_size > 3600 { return None; }
+        let prefix = if self.script_size < 253 { 1 } else { 3 };
+        let weight = 1 + 74 * self.arguments + prefix + self.script_size;
+        Some((self.arguments + 1, weight))
+    }
+
+    /// Serialized Bitcoin Script bytes, excluding the CompactSize prefix.
+    pub fn script_size(&self) -> usize
+        ensures { result ≡ self.now.script_size }
+    {
+        self.script_size
+    }
+}

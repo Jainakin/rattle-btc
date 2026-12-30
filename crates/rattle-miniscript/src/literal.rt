@@ -41,7 +41,7 @@ fn nibble(b: u8) -> Option<u8> {
     None
 }
 
-fn key(ctx: Context, text: &[u8]) -> Option<()> {
+pub(crate) fn key(ctx: Context, text: &[u8]) -> Option<PublicKey> {
     let width = text.len();
     if width != 66 && !(width == 64 && ctx == Context::Tap)
         && !(width == 130 && ctx == Context::Legacy)
@@ -53,11 +53,10 @@ fn key(ctx: Context, text: &[u8]) -> Option<()> {
         bytes.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
     }
     if width == 64 {
-        PublicKey::from_x_only(*bytes.as_slice().as_array::<32>()?)?;
+        PublicKey::from_x_only(*bytes.as_slice().as_array::<32>()?)
     } else {
-        PublicKey::parse(bytes.as_slice())?;
+        PublicKey::parse(bytes.as_slice())
     }
-    Some(())
 }
 
 fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<&[u8]> {

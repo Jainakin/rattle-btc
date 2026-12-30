@@ -112,3 +112,19 @@ and `AnyNonZero` gives `n`. `Any` gives none of those properties.
 [parser]: https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/src/miniscript/mod.rs#L763-L1003
 [display]: https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/src/miniscript/display.rs#L293
 [corr]: https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/src/miniscript/types/correctness.rs#L9-L95
+
+## M4.T02 compiler feature review
+
+For the policy differential suite enable only the additional `compiler`
+feature on the same [13.2.0 manifest][manifest]. It has an empty dependency
+list. The existing license, RustSec review and transitive pins above apply.
+The [compiler](https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/src/policy/compiler.rs)
+uses in-process search and floating-point estimates for expected witness cost.
+Limit its inputs to small public fixtures. It adds no build script, service,
+FFI boundary or AnTT assumption. Rattle uses integer costs independently.
+
+Compare [concrete policies](https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/src/policy/concrete.rs#L380-L388)
+with [semantic lifts](https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/src/policy/mod.rs#L111-L169)
+of both outputs. The [upstream cost model](https://github.com/rust-bitcoin/rust-miniscript/blob/783da445c66e72ffd956be8d3c9de5f776e2cde4/doc/compiler.md)
+can prefer different scripts. Check the actual target size, type and
+malleability independently of that choice.

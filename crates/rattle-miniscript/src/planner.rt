@@ -1,0 +1,363 @@
+//! Bottom-up BIP 379 compilation. Costs are serialized Script bytes.
+//! Only non-malleable candidates enter the stack. Track the s, f and e
+//! properties separately from the z, o, n and u correctness properties.
+use crate::{Adapt, Context, Form, Item, Kind};
+use crate::budget::{fits, push_size};
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    size: usize,
+    ops: usize,
+    args: usize,
+    extra: usize,
+    odds: usize,
+    locks: u8,
+    signed: bool,
+    forced: bool,
+    unique: bool,
+    z: bool,
+    o: bool,
+    n: bool,
+    u: bool,
+    free_verify: bool,
+    key: bool,
+}
+
+// Compare only across children. An OR can already contain both units
+// in separate branches. A lock of the other family is still compatible.
+fn compatible(a: u8, b: u8) -> bool {
+    !((a & 1 != 0 && b & 2 != 0) || (a & 2 != 0 && b & 1 != 0)
+        || (a & 4 != 0 && b & 8 != 0) || (a & 8 != 0 && b & 4 != 0))
+}
+
+fn leaf(ctx: Context, item: &Item) -> Option<(Form, Candidate)> {
+    let mut x = Candidate {
+        size: 1, ops: 0, args: 0, extra: 1, odds: item.odds, locks: 0,
+        signed: false, forced: false, unique: false, z: true, o: false,
+        n: false, u: true, free_verify: false, key: false,
+    };
+    let form = match item.kind {
+        Kind::Trivial => {
+            x.forced = true;
+            Form::One
+        }
+        Kind::Unsatisfiable => {
+            x.unique = true;
+            x.signed = true;
+            Form::Zero
+        }
+        Kind::Key => {
+            x.size = if ctx == Context::Tap { 34 } else if item.text.len() == 130 { 67 } else { 35 };
+            x.ops = 1;
+            x.args = 1;
+            x.signed = true;
+            x.unique = true;
+            x.z = false;
+            x.o = true;
+            x.n = true;
+            x.free_verify = true;
+            x.key = true;
+            Form::Pk
+        }
+        Kind::After => {
+            x.size = push_size(item.value) + 1;
+            x.ops = 1;
+            x.forced = true;
+            x.u = false;
+            x.locks = if item.value < 500_000_000 { 1 } else { 2 };
+            Form::After
+        }
+        Kind::Older => {
+            x.size = push_size(item.value) + 1;
+            x.ops = 1;
+            x.forced = true;
+            x.u = false;
+            x.locks = if item.value & 0x400000 == 0 { 4 } else { 8 };
+            Form::Older
+        }
+        _ => {
+            x.size = if item.text.len() == 64 { 39 } else { 27 };
+            x.ops = 4;
+            x.args = 1;
+            x.extra = 2;
+            x.z = false;
+            x.o = true;
+            x.n = true;
+            x.free_verify = true;
+            match item.kind {
+                Kind::Sha256 => Form::Sha256,
+                Kind::Hash256 => Form::Hash256,
+                Kind::Ripemd160 => Form::Ripemd160,
+                Kind::Hash160 => Form::Hash160,
+                _ => return None,
+            }
+        }
+    };
+    Some((form, x))
+}
+
+fn both(x: Candidate, y: Candidate) -> Option<(Form, Candidate)> {
+    if !compatible(x.locks, y.locks) { return None; }
+    // CHECKSIG, CHECKMULTISIG, EQUAL and NUMEQUAL have VERIFY variants.
+    // At equal cost prefer a signed first argument to make the result forced.
+    let flip = (!x.free_verify && y.free_verify)
+        || (x.free_verify == y.free_verify && !x.signed && y.signed);
+    let (a, b) = if flip { (y, x) } else { (x, y) };
+    let verify = if a.free_verify { 0 } else { 1 };
+    let mut out = b;
+    out.size = a.size.checked_add(b.size)?.checked_add(verify)?;
+    out.ops = a.ops.checked_add(b.ops)?.checked_add(verify)?;
+    out.args = a.args.checked_add(b.args)?;
+    out.extra = a.extra.max(b.extra);
+    out.locks = a.locks | b.locks;
+    out.signed = a.signed || b.signed;
+    out.forced = a.signed || b.forced;
+    out.unique = false;
+    out.z = a.z && b.z;
+    out.o = (a.z && b.o) || (a.o && b.z);
+    out.n = a.n || (a.z && b.n);
+    out.key = false;
+    Some((Form::AndV(flip), out))
+}
+
+// Produce a unit B with an unconditional unique dissatisfaction.
+// j: needs a nonzero input and a forced child. l: uses a selector and
+// therefore is unavailable under Legacy. tv: makes a hashlock forced.
+fn adapt(ctx: Context, mut x: Candidate) -> Option<(Adapt, Candidate)> {
+    if x.unique && x.u { return Some((Adapt::Plain, x)); }
+    let a = if x.forced && x.n {
+        let wrapper = if x.u { Adapt::J } else { Adapt::NJ };
+        let cost = if x.u { 4 } else { 5 };
+        x.size = x.size.checked_add(cost)?;
+        x.ops = x.ops.checked_add(cost)?;
+        x.extra = x.extra.max(1);
+        wrapper
+    } else {
+        if ctx == Context::Legacy { return None; }
+        let wrapper = if x.forced {
+            x.size = x.size.checked_add(if x.u { 4 } else { 5 })?;
+            x.ops = x.ops.checked_add(if x.u { 3 } else { 4 })?;
+            if x.u { Adapt::L } else { Adapt::NL }
+        } else {
+            let verify = if x.free_verify { 0 } else { 1 };
+            x.size = x.size.checked_add(5 + verify)?;
+            x.ops = x.ops.checked_add(3 + verify)?;
+            Adapt::LTV
+        };
+        x.args = x.args.checked_add(1)?;
+        x.o = x.z;
+        x.n = false;
+        wrapper
+    };
+    x.z = false;
+    x.u = true;
+    x.unique = true;
+    x.forced = false;
+    x.key = false;
+    x.free_verify = false;
+    Some((a, x))
+}
+
+fn either(ctx: Context, x: Candidate, y: Candidate) -> Option<(Form, Candidate)> {
+    if !x.signed && !y.signed { return None; }
+    let prefer_y = y.odds > x.odds;
+    let mut out = x;
+    out.key = false;
+    out.signed = x.signed && y.signed;
+    out.locks = x.locks | y.locks;
+    out.free_verify = false;
+    out.n = false;
+    out.z = false;
+    // or_b(X,s:Y) costs two opcodes. Both branches need a unique
+    // dissatisfaction and SWAP requires a one-argument right child.
+    if x.unique && y.unique && (x.o || y.o) {
+        let flip = !y.o || (x.o && prefer_y);
+        let (left, right) = if flip { (y, x) } else { (x, y) };
+        out.size = x.size.checked_add(y.size)?.checked_add(2)?;
+        out.ops = x.ops.checked_add(y.ops)?.checked_add(2)?;
+        out.args = x.args.checked_add(y.args)?;
+        out.extra = left.extra.max(right.extra.checked_add(1)?);
+        out.unique = true;
+        out.forced = false;
+        out.o = false;
+        out.u = true;
+        return Some((Form::OrB(flip), out));
+    }
+    // Plain or_d and or_i both cost three opcodes. Prefer or_d when
+    // possible. In Legacy an explicit IF selector would be malleable.
+    let left = adapt(ctx, x);
+    let right = adapt(ctx, y);
+    let flip = match (left, right) {
+        (Some((_, a)), Some((_, b))) => {
+            let ab = a.size.checked_add(y.size)?;
+            let ba = b.size.checked_add(x.size)?;
+            ba < ab || (ba == ab && prefer_y)
+        }
+        (None, Some(_)) => true,
+        _ => false,
+    };
+    let (first, other) = if flip { (right, x) } else { (left, y) };
+    if let Some((a, child)) = first {
+        if ctx == Context::Legacy || matches!(a, Adapt::Plain) {
+            out.size = child.size.checked_add(other.size)?.checked_add(3)?;
+            out.ops = child.ops.checked_add(other.ops)?.checked_add(3)?;
+            out.args = child.args.checked_add(other.args)?;
+            out.extra = child.extra.max(other.extra).max(2);
+            out.forced = other.forced;
+            out.unique = other.unique;
+            out.z = child.z && other.z;
+            out.o = child.o && other.z;
+            out.u = other.u;
+            return Some((Form::OrD(flip, a), out));
+        }
+    }
+    if ctx == Context::Legacy { return None; }
+    out.size = x.size.checked_add(y.size)?.checked_add(3)?;
+    out.ops = x.ops.checked_add(y.ops)?.checked_add(3)?;
+    out.args = x.args.max(y.args).checked_add(1)?;
+    out.extra = x.extra.max(y.extra);
+    out.forced = x.forced && y.forced;
+    out.unique = (x.unique && y.forced) || (y.unique && x.forced);
+    out.o = x.z && y.z;
+    out.u = x.u && y.u;
+    Some((Form::OrI(prefer_y), out))
+}
+
+// As each child arrives, compare a general threshold with a list of keys.
+// Whole subtrees can participate in thresh. Only bare keys can use multi.
+#[derive(Clone, Copy)]
+struct Group {
+    combined: Candidate,
+    k: usize,
+    unsigned: usize,
+    count: usize,
+    key_cost: Option<usize>,
+}
+
+fn key_cost(ctx: Context, x: Candidate) -> Option<usize> {
+    if !x.key { return None; }
+    if ctx == Context::Tap { Some(x.size) } else { x.size.checked_sub(1) }
+}
+
+fn first(ctx: Context, x: Candidate, k: usize) -> Option<(Form, Group)> {
+    let (a, combined) = adapt(ctx, x)?;
+    let group = Group {
+        combined, k, unsigned: if x.signed { 0 } else { 1 },
+        count: 1, key_cost: key_cost(ctx, x),
+    };
+    Some((Form::First(a), group))
+}
+
+fn next(ctx: Context, mut group: Group, y: Candidate) -> Option<(Form, Group)> {
+    let (a, child) = adapt(ctx, y)?;
+    let mut x = group.combined;
+    if group.k > 1 && !compatible(x.locks, y.locks) { return None; }
+    // SWAP or a pair of altstack operations, then ADD.
+    let cost = if child.o { 2 } else { 3 };
+    x.size = x.size.checked_add(child.size)?.checked_add(cost)?;
+    x.ops = x.ops.checked_add(child.ops)?.checked_add(cost)?;
+    x.args = x.args.checked_add(child.args)?;
+    x.extra = x.extra.max(child.extra.checked_add(1)?);
+    x.locks = x.locks | child.locks;
+    x.z = false;
+    x.o = false;
+    group.key_cost = match (group.key_cost, key_cost(ctx, y)) {
+        (Some(prev), Some(cost)) => Some(prev.checked_add(cost)?),
+        _ => None,
+    };
+    group.count = group.count.checked_add(1)?;
+    if !child.signed { group.unsigned = group.unsigned.checked_add(1)?; }
+    group.combined = x;
+    Some((Form::Next(a, child.o), group))
+}
+
+// The suffix for a key threshold consists of (Pk, First) and then zero
+// or more (Pk, Next) pairs. The assembler independently checks the lift.
+fn specialize(plan: &mut Vec<Form>, n: usize, tap: bool) -> Option<()> {
+    let start = plan.len().checked_sub(n.checked_mul(2)?)?;
+    for i in 0..n {
+        let j = start.checked_add(i.checked_mul(2)?)?;
+        *plan.as_mut_slice().get_mut(j)? = Form::Bare;
+        let op = if i != 0 { Form::AddKey } else if tap { Form::MultiA } else { Form::Multi };
+        *plan.as_mut_slice().get_mut(j.checked_add(1)?)? = op;
+    }
+    Some(())
+}
+
+fn close(ctx: Context, plan: &mut Vec<Form>, group: Group) -> Option<Candidate> {
+    let mut out = group.combined;
+    let n = group.count;
+    let k = group.k;
+    if k == 0 || k > n || group.unsigned > k { return None; }
+    out.signed = group.unsigned < k;
+    out.unique = group.unsigned == 0;
+    out.forced = false;
+    out.u = true;
+    out.n = false;
+    out.free_verify = true;
+    out.key = false;
+    out.size = out.size.checked_add(push_size(k) + 1)?;
+    out.ops = out.ops.checked_add(1)?;
+    out.extra = out.extra.max(2);
+    if let Some(keys) = group.key_cost {
+        let tap = ctx == Context::Tap;
+        let limit = if tap { 999 } else { 20 };
+        let cost = if tap { 0 } else { push_size(n) };
+        let size = keys.checked_add(push_size(k) + cost + 1)?;
+        if n <= limit && size <= out.size {
+            specialize(plan, n, tap)?;
+            out.size = size;
+            out.ops = n.checked_add(1)?;
+            out.n = !tap;
+            out.o = false;
+            out.args = if tap { n } else { k.checked_add(1)? };
+            out.extra = if tap { 1 } else { n.checked_add(2)? };
+        }
+    }
+    Some(out)
+}
+
+pub(crate) fn choose(ctx: Context, items: &[Item]) -> Option<(Vec<Form>, usize, usize)> {
+    let mut stack = Vec::<Candidate>::new();
+    let mut groups = Vec::<Group>::new();
+    let mut plan = Vec::new();
+    for item in items {
+        let (form, mut out) = match item.kind {
+            Kind::And => {
+                let y = stack.pop()?;
+                both(stack.pop()?, y)?
+            }
+            Kind::Or => {
+                let y = stack.pop()?;
+                either(ctx, stack.pop()?, y)?
+            }
+            Kind::First => {
+                let (form, group) = first(ctx, stack.pop()?, item.value)?;
+                groups.push(group);
+                plan.push(form);
+                continue;
+            }
+            Kind::Next => {
+                let (form, group) = next(ctx, groups.pop()?, stack.pop()?)?;
+                groups.push(group);
+                plan.push(form);
+                continue;
+            }
+            Kind::End => (Form::End, close(ctx, &mut plan, groups.pop()?)?),
+            _ => leaf(ctx, item)?,
+        };
+        out.odds = item.odds;
+        stack.push(out);
+        plan.push(form);
+    }
+    if stack.len() != 1 || !groups.is_empty() { return None; }
+    let root = stack.pop()?;
+    let peak = root.args.checked_add(root.extra)?;
+    let stack_use = if ctx == Context::SegwitV0 { root.args } else { peak };
+    if !root.signed || peak > 1000
+        || !fits(ctx, root.size, root.ops, stack_use, root.args.checked_mul(74)?)
+    {
+        return None;
+    }
+    Some((plan, root.size, root.args))
+}

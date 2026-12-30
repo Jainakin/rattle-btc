@@ -1,0 +1,110 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.rattle_miniscript.specs.Semantics use Bytes
+from Rattle.rattle_miniscript.types use Adapt, Base, Compilation, Context, Form, Item
+use Rattle.rattle_miniscript.specs.Program as program
+from std.Path use ◌≡◌
+from native.Bool use eqb
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Stack : Type 0
+Stack = List Bytes
+
+abbrev pub top : Stack → Option Bytes
+top s = get_elem? s (length s - 1)
+
+abbrev pub rest : Stack → Stack
+rest s = take (length s - 1) s
+
+-- Wrapper letters share one colon. An empty wrapper leaves its child intact.
+abbrev pub letters : Adapt → Bytes
+letters Adapt.Plain = []
+letters Adapt.L = [ 108 ]
+letters Adapt.NL = [ 110, 108 ]
+letters Adapt.J = [ 106 ]
+letters Adapt.NJ = [ 110, 106 ]
+letters Adapt.LTV = [ 108, 116, 118 ]
+
+abbrev pub wrap : Adapt → Bytes → Bytes
+wrap Adapt.Plain x = x
+wrap a x = (letters a ++ [ 58 ]) ++ x
+
+abbrev pub call : Bytes → Bytes → Bytes
+call name x = (name ++ x) ++ [ 41 ]
+
+abbrev pub pair : Bytes → Bytes → Bytes → Bytes
+pair name x y = (((name ++ x) ++ [ 44 ]) ++ y) ++ [ 41 ]
+
+abbrev pub binary : Form → Bytes → Bytes → Bytes
+binary (Form.AndV flip) x y = pair [ 97, 110, 100, 95, 118, 40, 118, 58 ] (cond flip y x) (cond flip x y)
+binary (Form.OrD flip a) x y = pair [ 111, 114, 95, 100, 40 ] (wrap a (cond flip y x)) (cond flip x y)
+binary (Form.OrB flip) x y = pair [ 111, 114, 95, 98, 40 ] (cond flip y x) ([ 115, 58 ] ++ cond flip x y)
+binary (Form.OrI flip) x y = pair [ 111, 114, 95, 105, 40 ] (cond flip y x) (cond flip x y)
+binary (Form.Next a swap) x y =
+    ((((x ++ [ 44 ]) ++ [ cond swap 115 97 ]) ++ letters a) ++ [ 58 ]) ++ y
+binary Form.AddKey x y = (x ++ [ 44 ]) ++ y
+binary _ _ _ = []
+
+abbrev pub unary : Form → Bytes → Bytes → Bytes
+unary (Form.First a) k x = (([ 116, 104, 114, 101, 115, 104, 40 ] ++ k) ++ [ 44 ]) ++ wrap a x
+unary Form.Multi k x = (([ 109, 117, 108, 116, 105, 40 ] ++ k) ++ [ 44 ]) ++ x
+unary Form.MultiA k x = (([ 109, 117, 108, 116, 105, 95, 97, 40 ] ++ k) ++ [ 44 ]) ++ x
+unary Form.End _ x = x ++ [ 41 ]
+unary _ _ _ = []
+
+abbrev pub arity : Form → ℕ
+arity (Form.AndV _) = 2
+arity (Form.OrD _ _) = 2
+arity (Form.OrB _) = 2
+arity (Form.OrI _) = 2
+arity (Form.Next _ _) = 2
+arity Form.AddKey = 2
+arity (Form.First _) = 1
+arity Form.Multi = 1
+arity Form.MultiA = 1
+arity Form.End = 1
+arity _ = 0
+
+abbrev pub atom : Form → Bytes → Bytes
+atom Form.Pk x = call [ 112, 107, 40 ] x
+atom Form.After x = call [ 97, 102, 116, 101, 114, 40 ] x
+atom Form.Older x = call [ 111, 108, 100, 101, 114, 40 ] x
+atom Form.Sha256 x = call [ 115, 104, 97, 50, 53, 54, 40 ] x
+atom Form.Hash256 x = call [ 104, 97, 115, 104, 50, 53, 54, 40 ] x
+atom Form.Ripemd160 x = call [ 114, 105, 112, 101, 109, 100, 49, 54, 48, 40 ] x
+atom Form.Hash160 x = call [ 104, 97, 115, 104, 49, 54, 48, 40 ] x
+atom Form.Bare x = x
+atom Form.One _ = [ 49 ]
+atom Form.Zero _ = [ 48 ]
+atom _ _ = []
+
+abbrev pub step : Form → Bytes → Stack → Option Stack
+step f operand s =
+    cond (eqb (arity f) 0) (some (s ++ [ atom f operand ]))
+      (elim (top s) [
+        | none ↦ none
+        | some y ↦ cond (eqb (arity f) 1) (some (rest s ++ [ unary f operand y ]))
+            (elim (top (rest s)) [
+              | none ↦ none
+              | some x ↦ some (rest (rest s) ++ [ binary f x y ])
+            ])
+      ])
+
+abbrev pub render : List Item → List Form → Stack → Option Bytes
+render [] [] s = cond (eqb (length s) 1) (top s) none
+render [] (_ ∷ _) _ = none
+render (_ ∷ _) [] _ = none
+render (i ∷ items) (f ∷ plan) s = elim (step f i.text s) [
+  | none ↦ none
+  | some next ↦ render items plan next
+]
+
+-- The same plan that lifts to the input must render exactly the returned
+-- typed B fragment. No supplied key, digest, time or threshold is replaced.
+abbrev pub Emitted : Context → List Item → Compilation → Type 0
+Emitted ctx items out =
+    let bytes = program.render out.script.code in
+    (out.script.ty.base ≡ Base.B) × program.Typed ctx bytes out.script
+    × (render items out.plan [] ≡ some bytes)
