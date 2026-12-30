@@ -1,0 +1,84 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    AbsoluteLockTime, Address, Amount, OutPoint, PublicKey, Sequence, Transaction, TxIn, TxOut,
+    Txid, Version, encode_der, encode_push, legacy_sighash, segwit_v0_sighash, sign_ecdsa,
+    sign_schnorr, tap_tweak_public, tap_tweak_secret, taproot_sighash,
+};
+
+fn spend(request: &[u8]) -> Option<Vec<u8>>
+    ensures bounds {
+        elim result [
+          | Some bytes ↦ (length request.now ≡ 33) × (length bytes ≤ 4000000)
+          | None ↦ ⊤
+        ]
+    }
+{
+    // Only the case and display-order coinbase txid come from stdin.
+    let (case, bytes) = request.split_first()?;
+    let txid = Txid::from_display(*bytes.as_array::<32>()?);
+    let mut secret = [0; 32];
+    secret[31] = 1; // Public test scalar for G. Never use with funds.
+    let key = PublicKey::from_secret(secret)?;
+    let address = match *case {
+        b'p' => Address::p2pkh(key, true),
+        b'w' => Address::p2wpkh(key),
+        b't' => Address::p2tr(tap_tweak_public(key.x_only(), None)?),
+        _ => return None,
+    };
+
+    // Return a pre-halving regtest subsidy to the same script, less a flat
+    // 1000 sat fee (about 5 to 10 sat/vB for these single-input spends).
+    let subsidy = Amount::from_sat(5_000_000_000)?;
+    let payment = subsidy.checked_sub(Amount::from_sat(1_000)?)?;
+    let mut tx = Transaction {
+        version: Version::from_consensus(2),
+        inputs: Vec::from([TxIn {
+            previous_output: OutPoint::new(txid, 0),
+            script_sig: Vec::new(),
+            sequence: Sequence::from_consensus(u32::MAX),
+            witness: Vec::new(),
+        }]),
+        outputs: Vec::from([TxOut { value: payment, script_pubkey: address.script_pubkey() }]),
+        lock_time: AbsoluteLockTime::from_consensus(0),
+    };
+
+    if *case == b't' {
+        let spent = [TxOut { value: subsidy, script_pubkey: address.script_pubkey() }];
+        let digest = taproot_sighash(&tx, 0, &spent, 0, None, None)?;
+        let tweaked = tap_tweak_secret(secret, None)?;
+        let sig = sign_schnorr(tweaked, &digest, [0; 32])?;
+        tx.inputs.as_mut_slice().first_mut()?.witness.push(sig.to_vec());
+    } else {
+        let script = Address::p2pkh(key, true).script_pubkey();
+        let digest = if *case == b'p' {
+            legacy_sighash(&tx, 0, &script, 1)?
+        } else {
+            segwit_v0_sighash(&tx, 0, &script, subsidy, 1)?
+        };
+        let sig = encode_der(sign_ecdsa(secret, digest)?, 1);
+        let input = tx.inputs.as_mut_slice().first_mut()?;
+        if *case == b'p' {
+            let mut pushes = encode_push(&sig)?;
+            pushes.extend_from_bytes(encode_push(&key.compressed())?.as_slice());
+            input.script_sig = pushes;
+        } else {
+            input.witness.push(sig);
+            input.witness.push(key.compressed().to_vec());
+        }
+    }
+    tx.encode(true)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(34).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = spend(&request) else { return 2; };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

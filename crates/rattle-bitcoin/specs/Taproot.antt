@@ -30,7 +30,7 @@ branch left right =
 
 abbrev pub tweak : Bytes → Option Bytes → Bytes
 tweak internal root =
-    let message = elim root [ none ↦ internal | some hash ↦ internal ++ hash ] in
+    let message : Bytes = elim root [ none ↦ internal | some hash ↦ internal ++ hash ] in
     tagged_hash [ 84, 97, 112, 84, 119, 101, 97, 107 ] message
 
 abbrev pub control_tweak : Bytes → Bytes → Bytes

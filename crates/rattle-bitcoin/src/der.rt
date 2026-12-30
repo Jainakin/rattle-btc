@@ -1,0 +1,212 @@
+//! BIP66 signatures include the final Bitcoin hash type byte.
+
+use crate::{PublicKey, verify_ecdsa};
+
+ghost { use Rattle.rattle_bitcoin.specs.Der as der };
+
+fn minimal(bytes: &[u8]) -> bool
+    ensures { result ≡ der.minimal bytes.now }
+{
+    let Some((head, rest)) = bytes.split_first() else { return false; };
+    *head < 128 && (*head != 0 || rest.is_empty() || rest[0] >= 128)
+}
+
+fn integer(bytes: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | None ↦ der.integer bytes.now ≡ None
+          | Some pair ↦ der.integer bytes.now ≡ Some (pair.0.now, pair.1.now)
+        ]
+    }
+{
+    let (tag, more) = bytes.split_first()?;
+    let (size, body) = more.split_first()?;
+    if *tag != 2 {
+        return None;
+    }
+    let (part, rest) = body.split_at_checked(*size as usize)?;
+    if !minimal(part) {
+        return None;
+    }
+    Some((part, rest))
+}
+
+fn sequence(bytes: &[u8]) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | None ↦ der.sequence bytes.now ≡ None
+          | Some body ↦ der.sequence bytes.now ≡ Some body.now
+        ]
+    }
+{
+    let (tag, more) = bytes.split_first()?;
+    let (size, body) = more.split_first()?;
+    if *tag != 0x30 || body.len() < 7 || body.len() > 71 || *size as usize + 1 != body.len() {
+        return None;
+    }
+    Some(body)
+}
+
+fn flag(bytes: &[u8]) -> Option<u8>
+    ensures { result ≡ der.flag bytes.now }
+{
+    let (kind, rest) = bytes.split_first()?;
+    if !rest.is_empty() {
+        return None;
+    }
+    Some(*kind)
+}
+
+fn parse(bytes: &[u8]) -> Option<(&[u8], &[u8], u8)>
+    ensures {
+        elim result [
+          | None ↦ der.parse bytes.now ≡ None
+          | Some it ↦ der.parse bytes.now ≡ Some (it.0.now, it.1.now, it.2)
+        ]
+    }
+{
+    let body = sequence(bytes)?;
+    let (r, tail) = integer(body)?;
+    let (s, last) = integer(tail)?;
+    Some((r, s, flag(last)?))
+}
+
+/// Strict syntax alone allows zero, oversized integers and any hash type byte.
+pub fn valid_der(bytes: &[u8]) -> bool
+    ensures { result ≡ der.valid bytes.now }
+{
+    parse(bytes).is_some()
+}
+
+/// Script permits an empty signature to represent a failed check.
+pub fn check_der_signature(bytes: &[u8]) -> bool
+    ensures { result ≡ cond (eqb (length bytes.now) 0) true (der.valid bytes.now) }
+{
+    bytes.is_empty() || valid_der(bytes)
+}
+
+fn strip(bytes: &[u8]) -> &[u8]
+    ensures { (result.now ≡ der.strip bytes.now) × (length result.now ≤ length bytes.now) }
+{
+    let mut rest = bytes;
+    for _step in bytes {
+        let Some((first, tail)) = rest.split_first() else { break; };
+        if *first != 0 {
+            return rest;
+        }
+        rest = tail;
+    }
+    rest
+}
+
+fn signed(bytes: &[u8]) -> Vec<u8>
+    requires { length bytes.now ≡ 32 }
+    ensures wire { result ≡ der.signed bytes.now }
+    ensures size { (1 ≤ length result) × (length result ≤ 33) }
+{
+    let mag = strip(bytes);
+    let mut out = Vec::new();
+    if mag.is_empty() || mag[0] >= 128 {
+        out.push(0);
+    }
+    out.extend_from_bytes(mag);
+    out
+}
+
+/// Convert big-endian r || s into a Script signature with its hash type.
+pub fn encode_der(signature: [u8; 64], kind: u8) -> Vec<u8>
+    ensures wire { result ≡ der.encode signature kind }
+    ensures size { (9 ≤ length result) × (length result ≤ 73) }
+{
+    let (first, second) = signature.as_slice().split_at(32);
+    let r = signed(first);
+    let s = signed(second);
+    let size = 4 + r.len() + s.len();
+    let mut out = Vec::from([0x30, size as u8, 2, r.len() as u8]);
+    out.extend_from_bytes(r.as_slice());
+    out.extend_from_bytes(&[2, s.len() as u8]);
+    out.extend_from_bytes(s.as_slice());
+    out.push(kind);
+    out
+}
+
+fn word(raw: &[u8]) -> Option<[u8; 32]>
+    ensures {
+        elim result [
+          | Some value ↦ (value ≡ der.word raw.now) × (length raw.now ≤ 33)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let mag = if raw.len() <= 32 {
+        raw
+    } else {
+        let (prefix, tail) = raw.split_first()?;
+        if *prefix != 0 || tail.len() != 32 {
+            return None;
+        }
+        tail
+    };
+    let mut out = Vec::<u8>::zeroed(32 - mag.len());
+    out.extend_from_bytes(mag);
+    Some(*out.as_slice().as_array::<32>().unwrap())
+}
+
+/// Return two 32-byte integers and the hash type. Verification checks the scalar range.
+pub fn decode_der(bytes: &[u8]) -> Option<([u8; 64], u8)>
+    ensures syntax {
+        elim result [
+          | None ↦ ⊤
+          | Some sig ↦ elim (der.parse bytes.now) [
+              | None ↦ ⊥
+              | Some it ↦ (sig.0 ≡ der.word it.0 ++ der.word it.1) × (sig.1 ≡ it.2)
+            ]
+        ]
+    }
+{
+    let (r, s, kind) = parse(bytes)?;
+    let mut pair = [0; 64];
+    let (left, right) = pair.as_mut_slice().split_at_mut(32);
+    left.copy_from_slice(&word(r)?);
+    right.copy_from_slice(&word(s)?);
+    Some((pair, kind))
+}
+
+/// Supply the same hash type used to compute the digest. This does not impose low-S policy.
+pub fn verify_ecdsa_der(key: PublicKey, digest: [u8; 32], kind: u8, bytes: &[u8]) -> bool
+    ensures strict {
+        result ≡ true → elim (der.parse bytes.now) [
+          | None ↦ ⊥
+          | Some it ↦ it.2 ≡ kind
+        ]
+    }
+{
+    let Some((sig, actual)) = decode_der(bytes) else { return false; };
+    kind == actual && verify_ecdsa(key, digest, sig)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_der_signature, decode_der, encode_der, valid_der};
+
+    #[test]
+    fn syntax_is_separate_from_verification() -> u8 {
+        let zero = [48, 6, 2, 1, 0, 2, 1, 0, 1];
+        if valid_der(&[]) || !check_der_signature(&[]) || !valid_der(&zero) {
+            return 1;
+        }
+        if decode_der(&zero) != Some(([0; 64], 1)) || encode_der([0; 64], 1).as_slice() != &zero {
+            return 2;
+        }
+        if valid_der(&[48, 6, 2, 1, 128, 2, 1, 1, 1])
+            || valid_der(&[48, 7, 2, 2, 0, 127, 2, 1, 1, 1])
+        {
+            return 3;
+        }
+        let max = encode_der([255; 64], 0x83);
+        if max.len() != 73 || decode_der(max.as_slice()) != Some(([255; 64], 0x83)) {
+            return 4;
+        }
+        0
+    }
+}

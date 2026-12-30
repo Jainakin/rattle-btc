@@ -18,6 +18,7 @@ pub mod Mnemonic
 pub mod Transaction
 pub mod Sighash
 pub mod Taproot
+pub mod Der
 
 pub from Rattle.rattle_bitcoin.specs.Compact use encode
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌

@@ -1,0 +1,74 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, replicate, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+-- BIP66 requires exactly one sign byte when the magnitude would look negative.
+abbrev pub minimal : Bytes → Bool
+minimal [] = false
+minimal (head ∷ rest) =
+    ltb head 128 && (not (eqb head 0) || eqb (length rest) 0 || leb 128 (get_or rest 0 0))
+
+abbrev pub integer : Bytes → Option (Bytes × Bytes)
+integer [] = none
+integer (_ ∷ []) = none
+integer (tag ∷ size ∷ body) =
+    let part = take size body in
+    cond (eqb tag 2 && leb size (length body) && minimal part) (some (part, drop size body)) none
+
+abbrev pub sequence : Bytes → Option Bytes
+sequence [] = none
+sequence (_ ∷ []) = none
+sequence (tag ∷ size ∷ body) =
+    cond (eqb tag 48 && leb 7 (length body) && leb (length body) 71 && eqb (size + 1) (length body))
+      (some body) none
+
+abbrev pub flag : Bytes → Option ℕ
+flag [] = none
+flag (x ∷ xs) = cond (eqb (length xs) 0) (some x) none
+
+abbrev pub parse : Bytes → Option (Bytes × Bytes × ℕ)
+parse bytes =
+    elim (sequence bytes) [
+      | none ↦ none
+      | some body ↦ elim (integer body) [
+          | none ↦ none
+          | some r ↦ elim (integer r.1) [
+              | none ↦ none
+              | some s ↦ elim (flag s.1) [
+                  | none ↦ none
+                  | some kind ↦ some (r.0, s.0, kind)
+                ]
+            ]
+        ]
+    ]
+
+abbrev pub valid : Bytes → Bool
+valid bytes = elim (parse bytes) [ none ↦ false | some _ ↦ true ]
+
+abbrev pub strip : Bytes → Bytes
+strip [] = []
+strip (head ∷ rest) = cond (eqb head 0) (strip rest) (head ∷ rest)
+
+abbrev pub signed : Bytes → Bytes
+signed raw =
+    let mag = strip raw in
+    cond (eqb (length mag) 0 || leb 128 (get_or mag 0 0)) (0 ∷ mag) mag
+
+abbrev pub frame : Bytes → Bytes → ℕ → Bytes
+frame r s kind =
+    let front = [ 48, 4 + length r + length s, 2, length r ] ++ r in
+    ((front ++ [ 2, length s ]) ++ s) ++ [ kind ]
+
+abbrev pub encode : Bytes → ℕ → Bytes
+encode raw kind = frame (signed (take 32 raw)) (signed (drop 32 raw)) kind
+
+abbrev pub word : Bytes → Bytes
+word raw =
+    let mag = cond (leb (length raw) 32) raw (drop 1 raw) in
+    replicate (32 - length mag) 0 ++ mag

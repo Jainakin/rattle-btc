@@ -1,3 +1,4 @@
+pub mod Der
 pub mod Curve
 pub mod Transaction
 pub mod Bech32
@@ -25,3 +26,4 @@ pub from Script use *
 pub from Sha use *
 pub from Curve use *
 pub from Transaction use *
+pub from Der use *

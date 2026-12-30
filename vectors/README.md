@@ -471,3 +471,58 @@ root and a root of 32 zero bytes.
 [taproot-wallet]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json#L3-L223
 [taproot-validation]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L61-L80
 [taproot-tweaks]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L175-L200
+
+## Strict DER
+
+[core.txt](der/core.txt) records the result of the pinned
+[Bitcoin Core signature encoding check][der-core] and the input hex.
+A dash denotes empty input. We extracted the unmodified function into a
+C++ program and called it on 286 distinct byte strings. It accepted 158
+and rejected 128. These synthetic inputs include the trailing hash type.
+
+- Start with two zero integers and with two sign-padded 32-byte integers.
+  Truncate at every byte, flip bit 0 or 7 of each byte, or append a zero.
+- Pair the integer 1 with an empty, negative, padded or oversized integer
+  in each position. Vary the final hash type independently.
+- [The Rust tests](../differential/tests/der.rs) separately check the
+  [empty Script exception][der-empty], conversion to two 32-byte words,
+  and every possible number of leading zeros. For each [BIP143 public
+  signature](signatures/bip143.csv), wrap the compact integers in DER and
+  use an explicit matching hash type byte with the published digest.
+  Changing the digest or the expected byte must fail.
+
+[BIP66][der-bip] specifies structural validity. The curve layer checks
+scalar values. The project implements the codec directly from the rules.
+The [Core license](compact-size/COPYING) covers the reference source.
+
+[der-core]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L118-L177
+[der-empty]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L211-L223
+[der-bip]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0066.mediawiki
+
+## Signed regtest spends
+
+[The spend test](../tests/regtest/spends.py) gives Bitcoin Core 32.2 the
+compressed [BIP340 generator][spend-g]. Prefix the x coordinate with
+`02` because the y coordinate is even. BIP340 uses BSD-2-Clause.
+Core mines a separate coinbase for each of `pkh(G)`, `wpkh(G)` and
+`tr(G)` on a fresh offline chain. It mines 100 more blocks for
+[coinbase maturity][spend-maturity].
+
+[The Rattle binary](../differential/spend/src/main.rt) receives only the
+case and the display-order transaction ID. It spends output zero using
+public test scalar 1. Each payment returns the 50 BTC subsidy to the same
+script less 1,000 sat. The ECDSA spends use `SIGHASH_ALL` and the
+[public domain BIP143 scriptCode][spend-wpkh] for P2WPKH. The
+[BIP341 key path][spend-tr] uses no script tree, zero auxiliary bytes
+and `SIGHASH_DEFAULT`. BIP341 uses [BSD-3-Clause](BIP-NOTICES).
+
+Core must decode the payment, accept the original and reject the spend
+after the test flips the low bit of `s`. The test uses
+`testmempoolaccept` and checks that the mempool stays empty.
+[Core's signature checks][spend-checks] use the [MIT license](compact-size/COPYING).
+
+[spend-g]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340.mediawiki#L103
+[spend-maturity]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/consensus/tx_verify.cpp#L181-L191
+[spend-wpkh]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0143.mediawiki#L50
+[spend-tr]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341.mediawiki#L250-L262
+[spend-checks]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/interpreter.cpp#L1710-L1760

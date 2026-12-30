@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Der {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Der use strip
+from native.List use length
+from std.Path use ◌≡◌
+
+abbrev pub der-strip : given.der-strip-given
+der-strip = record {
+    loop-_step = λ now. (length now.rest.now ≡ length now._step-iterator)
+                         × (strip now.rest.now ≡ strip now.bytes.now);
+}

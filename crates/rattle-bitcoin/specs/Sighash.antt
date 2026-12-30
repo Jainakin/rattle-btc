@@ -2,8 +2,7 @@ from Prim.Native.Nat use bit_and, ℕ
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.rattle_bitcoin.specs.Hash use sha256, sha256d, tagged_hash
 from Rattle.rattle_bitcoin.specs.Outpoint use encode as outpoint
-from Rattle.rattle_bitcoin.specs.Transaction use Bytes, field, output
-from Rattle.rattle_bitcoin.types use transaction-TxIn as TxIn, transaction-TxOut as TxOut, transaction-Transaction as Tx
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, TxIn, TxOut, field, output
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, replicate
 from std.Bool use Bool, cond, not, ◌&&◌, ◌||◌

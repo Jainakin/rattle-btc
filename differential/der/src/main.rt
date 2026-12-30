@@ -1,0 +1,43 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{PublicKey, check_der_signature, decode_der, encode_der, valid_der,
+    verify_ecdsa_der};
+
+fn run(input: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = input.split_first()?;
+    match *op {
+        b'V' => Some(Vec::from([valid_der(bytes) as u8, check_der_signature(bytes) as u8])),
+        b'D' => {
+            let (compact, flag) = decode_der(bytes)?;
+            let mut out = compact.to_vec();
+            out.push(flag);
+            Some(out)
+        }
+        b'E' => {
+            let (sig, flags) = bytes.split_first_chunk::<64>()?;
+            let [flag] = *flags.as_array::<1>()?;
+            Some(encode_der(*sig, flag))
+        }
+        b'K' => {
+            let (key, tail) = bytes.split_first_chunk::<33>()?;
+            let (digest, tail) = tail.split_first_chunk::<32>()?;
+            let (flag, encoded) = tail.split_first()?;
+            let ok = verify_ecdsa_der(PublicKey::parse(key)?, *digest, *flag, encoded);
+            Some(Vec::from([ok as u8]))
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut input = Vec::new();
+    if io::stdin().take(141).read_to_end(&mut input).is_err() {
+        return 1;
+    }
+    let Some(bytes) = run(&input) else { return 2; };
+    match io::write_all(1, &bytes) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

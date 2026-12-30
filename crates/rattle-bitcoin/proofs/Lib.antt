@@ -30,6 +30,8 @@ low_word = bit_and-two-pow-sub-one 16
 
 pub ruleset wire-default_tactic = (auto, take-append-drop)
 
+pub ruleset der-default_tactic = (auto, byte_at, get_or-eq_default, empty)
+
 pub ruleset address-default_tactic = (auto, byte_at, get_or-eq_default)
 
 pub ruleset default_tactic = (auto, empty, reverse-reverse, div-le_self, low_word)

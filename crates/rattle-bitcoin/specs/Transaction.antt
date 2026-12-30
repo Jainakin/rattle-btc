@@ -2,7 +2,7 @@ from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Numbers.Bits use little_endian
 from Rattle.rattle_bitcoin.specs.Compact use encode
 from Rattle.rattle_bitcoin.specs.Outpoint use encode as outpoint
-from Rattle.rattle_bitcoin.types use transaction-TxIn as TxIn, transaction-TxOut as TxOut, transaction-Transaction as Tx
+from Rattle.rattle_bitcoin.types use transaction-TxIn, transaction-TxOut, transaction-Transaction
 from native.Bool use eqb
 from native.List use length
 from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
@@ -10,6 +10,17 @@ from std.List use List, [], foldl, ◌++◌, ◌∷◌
 
 abbrev pub Bytes : Type 0
 Bytes = List ℕ
+
+-- The four custom models for version, sequence, amount and lock time
+-- all represent their checked values as natural numbers.
+abbrev pub TxIn : Type 0
+TxIn = transaction-TxIn ℕ
+
+abbrev pub TxOut : Type 0
+TxOut = transaction-TxOut ℕ
+
+abbrev pub Tx : Type 0
+Tx = transaction-Transaction ℕ ℕ ℕ ℕ
 
 abbrev pub has_witness : List TxIn → Bool
 has_witness [] = false
