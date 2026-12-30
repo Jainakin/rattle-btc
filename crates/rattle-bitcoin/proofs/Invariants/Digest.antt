@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Digest {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Hash use ripe_initial, ripe_step, sha_initial, sha_step
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub digest-sha_blocks : given.digest-sha_blocks-given
+digest-sha_blocks = record {
+    loop-block = λ now.
+        foldl sha_step now.state now.block-iterator ≡ foldl sha_step sha_initial now.blocks.now;
+}
+
+abbrev pub digest-ripe_blocks : given.digest-ripe_blocks-given
+digest-ripe_blocks = record {
+    loop-block = λ now.
+        foldl ripe_step now.state now.block-iterator ≡ foldl ripe_step ripe_initial now.blocks.now;
+}

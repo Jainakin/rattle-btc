@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Ripe {𝓁} ⦃this_target : ThisTarget⦄ where
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Ripe use step
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub ripe-round : given.ripe-round-given
+ripe-round = record {
+  loop-item = λ now.
+      let advance = step now.words.now now.phase now.k in
+      foldl advance now.current now.item-iterator ≡ foldl advance now.state now.schedule.now;
+}

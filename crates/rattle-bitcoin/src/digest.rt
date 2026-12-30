@@ -1,0 +1,139 @@
+//! SHA-256 uses big-endian words. RIPEMD-160 uses little-endian words.
+
+use crate::{ripe, sha};
+
+ghost { use Rattle.rattle_bitcoin.specs.Hash as twin };
+ghost { from Rattle.core.specs.Numbers.Bits use big_endian, little_endian, of_big_endian, of_little_endian };
+ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
+ghost { from std.List use foldl, map };
+
+fn pad(input: &[u8], bits: [u8; 8]) -> Vec<u8>
+    ensures bytes { result ≡ twin.pad input.now bits }
+    ensures complete { length result % 64 ≡ 0 }
+{
+    // After the marker there must be 8 bytes left at the end of the last block.
+    let zero_count = (119 - input.len() % 64) % 64;
+    let mut bytes = Vec::new();
+    bytes.extend_from_bytes(input);
+    bytes.push(0x80);
+    bytes.extend_from_bytes(Vec::<u8>::zeroed(zero_count).as_slice());
+    bytes.extend_from_bytes(&bits);
+    bytes
+}
+
+macro_rules! load_words {
+    ($name:ident, $read:ident, $model:ident) => {
+        fn $name(block: &[u8; 64]) -> [u32; 16]
+            ensures { result ≡ twin.words $model block.now }
+        {
+            let groups = block.as_slice().as_chunks::<4>().0;
+            let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = *groups.as_array::<16>().unwrap();
+            [
+                u32::$read(a), u32::$read(b), u32::$read(c), u32::$read(d),
+                u32::$read(e), u32::$read(f), u32::$read(g), u32::$read(h),
+                u32::$read(i), u32::$read(j), u32::$read(k), u32::$read(l),
+                u32::$read(m), u32::$read(n), u32::$read(o), u32::$read(p),
+            ]
+        }
+    };
+}
+
+load_words!(sha_words, from_be_bytes, of_big_endian);
+load_words!(ripe_words, from_le_bytes, of_little_endian);
+
+fn sha_blocks(blocks: &[[u8; 64]]) -> [u32; 8]
+    ensures { result ≡ foldl twin.sha_step twin.sha_initial blocks.now }
+{
+    let mut state = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ];
+    for block in blocks {
+        state = sha::compress(state, sha_words(block));
+    }
+    state
+}
+
+fn ripe_blocks(blocks: &[[u8; 64]]) -> [u32; 5]
+    ensures { result ≡ foldl twin.ripe_step twin.ripe_initial blocks.now }
+{
+    let mut state = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    for block in blocks {
+        state = ripe::compress(state, ripe_words(block));
+    }
+    state
+}
+
+fn sha_bytes(state: [u32; 8]) -> [u8; 32]
+    ensures { result ≡ flattened (map (big_endian 4) state) }
+{
+    let [a, b, c, d, e, f, g, h] = state;
+    let words = [
+        a.to_be_bytes(), b.to_be_bytes(), c.to_be_bytes(), d.to_be_bytes(),
+        e.to_be_bytes(), f.to_be_bytes(), g.to_be_bytes(), h.to_be_bytes(),
+    ];
+    *words.as_slice().as_flattened().as_array::<32>().unwrap()
+}
+
+fn ripe_bytes(state: [u32; 5]) -> [u8; 20]
+    ensures { result ≡ flattened (map (little_endian 4) state) }
+{
+    let [a, b, c, d, e] = state;
+    let words = [
+        a.to_le_bytes(), b.to_le_bytes(), c.to_le_bytes(), d.to_le_bytes(), e.to_le_bytes(),
+    ];
+    *words.as_slice().as_flattened().as_array::<20>().unwrap()
+}
+
+pub fn sha256(input: &[u8]) -> [u8; 32]
+    requires { length input.now < 2 ^ 61 }
+    ensures { result ≡ twin.sha256 input.now }
+{
+    let message = pad(input, (input.len() as u64 * 8).to_be_bytes());
+    sha_bytes(sha_blocks(message.as_slice().as_chunks::<64>().0))
+}
+
+pub fn ripemd160(input: &[u8]) -> [u8; 20]
+    requires { length input.now < 2 ^ 61 }
+    ensures { result ≡ twin.ripemd160 input.now }
+{
+    let message = pad(input, (input.len() as u64 * 8).to_le_bytes());
+    ripe_bytes(ripe_blocks(message.as_slice().as_chunks::<64>().0))
+}
+
+pub fn sha256d(input: &[u8]) -> [u8; 32]
+    requires { length input.now < 2 ^ 61 }
+    ensures { result ≡ twin.sha256d input.now }
+{
+    sha256(&sha256(input))
+}
+
+pub fn hash160(input: &[u8]) -> [u8; 20]
+    requires { length input.now < 2 ^ 61 }
+    ensures { result ≡ twin.hash160 input.now }
+{
+    ripemd160(&sha256(input))
+}
+
+/// BIP340 hashes the UTF-8 bytes of the tag once and prepends that digest twice.
+pub fn tagged_hash(tag: &[u8], message: &[u8]) -> [u8; 32]
+    requires tag_size { length tag.now < 2 ^ 61 }
+    requires message_size { 64 + length message.now < 2 ^ 61 }
+    ensures { result ≡ twin.tagged_hash tag.now message.now }
+{
+    let prefix = sha256(tag);
+    let mut input = Vec::new();
+    input.extend_from_bytes(&prefix);
+    input.extend_from_bytes(&prefix);
+    input.extend_from_bytes(message);
+    sha256(input.as_slice())
+}
+
+pub(crate) fn parent(left: [u8; 32], right: [u8; 32]) -> [u8; 32]
+    ensures { result ≡ twin.sha256d (left ++ right) }
+{
+    let mut input = Vec::new();
+    input.extend_from_bytes(&left);
+    input.extend_from_bytes(&right);
+    sha256d(input.as_slice())
+}

@@ -1,10 +1,13 @@
+pub mod Sha
+pub mod Ripe
+
 from Prim.Native.Nat use ℕ
 from Rattle.core.specs.Lemmas.Auto use auto
 from native.List use length, length-eq-zero_iff
-from std.List use List, []
+from std.List use List, [], reverse-reverse
 from std.Path use ◌≡◌
 
-pub empty : (xs : List ℕ) → length xs ≡ 0 → xs ≡ []
+pub empty : {A : Type 0} (xs : List A) → length xs ≡ 0 → xs ≡ []
 empty xs = (length-eq-zero_iff xs).0
 
-pub ruleset default_tactic = (auto, empty)
+pub ruleset default_tactic = (auto, empty, reverse-reverse)

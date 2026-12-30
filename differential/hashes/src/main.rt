@@ -1,0 +1,43 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{hash160, merkle_root, ripemd160, sha256, sha256d, tagged_hash};
+
+fn digest(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = request.split_first()?;
+    if bytes.len() > 4096 {
+        return None;
+    }
+    Some(match *op {
+        b's' => sha256(bytes).to_vec(),
+        b'd' => sha256d(bytes).to_vec(),
+        b'r' => ripemd160(bytes).to_vec(),
+        b'h' => hash160(bytes).to_vec(),
+        b't' => {
+            let (size, payload) = bytes.split_first()?;
+            let (tag, message) = payload.split_at_checked(*size as usize)?;
+            tagged_hash(tag, message).to_vec()
+        }
+        b'm' => {
+            let (leaves, rest) = bytes.as_chunks::<32>();
+            if !rest.is_empty() {
+                return None;
+            }
+            merkle_root(leaves)?.to_vec()
+        }
+        _ => return None,
+    })
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // One operation, up to 4096 payload bytes and one byte to detect overflow.
+    let mut request = Vec::new();
+    if io::stdin().take(4098).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = digest(&request) else { return 2 };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
