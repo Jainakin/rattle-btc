@@ -155,19 +155,14 @@ fn permissions(p: &Psbt) -> u8 {
     *flags & 3
 }
 
-// BIP370 identifies unsigned packets without sequences. Once a signature
-// exists, also require the actual transaction and prevent reopening edits.
+// Omitting the BIP370 field closes both permissions, even before signing.
+// Union must never grant an edit that either participant closed.
 pub(crate) fn same_transaction(a: &Psbt, b: &Psbt) -> bool {
     let v2 = a.global.get(&[0]).is_none();
     if v2 != b.global.get(&[0]).is_none() { return false; }
-    let left_signed = v2 && signed(a.inputs.as_slice());
-    let right_signed = v2 && signed(b.inputs.as_slice());
-    if (left_signed && permissions(a) == 0 && permissions(b) != 0)
-        || (right_signed && permissions(b) == 0 && permissions(a) != 0)
-    {
-        return false;
-    }
-    let skip = v2 && !left_signed && !right_signed;
+    if v2 && permissions(a) != permissions(b) { return false; }
+    // Use the BIP370 identifier until a signature requires actual sequences.
+    let skip = v2 && !signed(a.inputs.as_slice()) && !signed(b.inputs.as_slice());
     let Some(left) = identity(a, skip) else { return false; };
     let Some(right) = identity(b, skip) else { return false; };
     left == right
