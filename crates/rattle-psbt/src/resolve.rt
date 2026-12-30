@@ -106,7 +106,7 @@ fn multisig(
             if let Some(sig) = signature(input, supplied, stack.len(), raw) {
                 if verify(tx, index, input, code, amount, key, sig) {
                     stack.push(sig.to_vec());
-                } else if supplied.is_none() {
+                } else {
                     return None;
                 }
                 // On a final stack, retry the same signature at the next key.

@@ -13,14 +13,17 @@ import spends
 CORE_LIMIT = 0x02000000
 SCOPES = ("global", "input", "output")
 
-# Put 2G before G in each script and sign with public fixture scalars 1 then 2.
+# Sign with G then 2G, the reverse of their order in the multisig scripts.
 TWO_G = "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5"
+# BIP340 vector 0 supplies the unused middle key.
+THREE_G = "02f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9"
 MULTISIG = f"multi(2,{TWO_G},{spends.G})"
 CASES = spends.CASES + (
     (b"n", f"sh(wpkh({spends.G}))", "P2SH-P2WPKH"),
     (b"m", f"sh({MULTISIG})", "P2SH 2-of-2"),
     (b"m", f"wsh({MULTISIG})", "P2WSH 2-of-2"),
     (b"m", f"sh(wsh({MULTISIG}))", "P2SH-P2WSH 2-of-2"),
+    (b"m", f"wsh(multi(2,{TWO_G},{THREE_G},{spends.G}))", "P2WSH 2-of-3 (first and third)"),
 )
 
 
