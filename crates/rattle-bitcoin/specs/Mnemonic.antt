@@ -1,0 +1,12 @@
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌/◌, ◌^◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub valid_size : ℕ → Bool
+valid_size size = leb 16 size && leb size 32 && eqb (size % 4) 0
+
+abbrev pub octet : ℕ → List ℕ
+octet x =
+    let bit = λ (i : ℕ). bit_and (x / 2 ^ i) 1 in
+    [ bit 7, bit 6, bit 5, bit 4, bit 3, bit 2, bit 1, bit_and x 1 ]

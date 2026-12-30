@@ -198,3 +198,123 @@ can parse even though it exceeds the execution limit.
 [script-num]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/script/script.h#L251-L397
 [num-tests]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/scriptnum_tests.cpp#L14-L18
 [num-vectors]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/data/script_tests.json#L584-L592
+
+## Base58Check, Bech32 and witness programs
+
+The [codec tests](../differential/tests/codecs.rs) compare the exact bytes
+and exit status of the [Rattle process](../differential/codecs/src/main.rt)
+with the following public examples.
+
+- [Bitcoin Core's Base58Check cases](https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/test/base58_tests.cpp#L79-L82)
+  use the [MIT license](compact-size/COPYING). The valid text decodes to
+  ASCII `hello world`. The invalid cases change the checksum, append
+  excluded characters or insert a zero byte. The local API also rejects
+  surrounding whitespace and limits payloads to 78 bytes, including any
+  version bytes.
+- [BIP173](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0173.mediawiki#L274-L324)
+  and [BIP350](https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0350.mediawiki#L153-L211)
+  use BSD-2-Clause. The tests keep the original case and insert each
+  separately listed nonprintable byte at the specified end. They compare
+  encodings in lowercase and decode each scriptPubKey as a version opcode,
+  a one-byte length and the witness program. Duplicate examples run once.
+  The three BIP173 examples with nonzero versions pass generic Bech32
+  decoding but fail witness decoding under BIP350. The two `tc` examples
+  have valid checksums. The codec returns `tc` and the Bitcoin address
+  layer rejects that prefix.
+
+The [Rust Base58Check reference](../differential/tests/common/base58.rs)
+computes the checksum with [bitcoin_hashes](https://github.com/rust-bitcoin/rust-bitcoin/tree/0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb/hashes)
+under CC0-1.0. It divides the byte string by 58 until the quotient is zero.
+The Rust witness reference groups individual bits into five-bit words.
+It computes the BIP173 or BIP350 checksum independently for each generated
+program length and version.
+
+## Extended keys and seeds
+
+The [HD tests](../differential/tests/hd.rs) check BIP32 and BIP39 at
+bitcoin/bips commit `3410119719cea7e2f5703393719aa7e907b9da4c`. Each
+digest below is SHA-256 over the stated bytes, stored as lowercase hex.
+The tests omit requests and replies from diagnostics.
+
+- [bip32.csv](hd/bip32.csv) covers all 17 paths in [BIP32 vectors 1
+  through 4][hd-valid], licensed under BSD-2-Clause. Each row keeps
+  the seed hex and public Base58Check text. The suffix `h` sets bit 31
+  of the child index. The last field hashes the ASCII private encoding.
+  The Rattle unit test also uses the public key at `m/0h/1` in vector 1.
+- [invalid.txt](hd/invalid.txt) hashes each ASCII encoding in [BIP32
+  vector 5][hd-invalid] in source order. Rust reconstructs the 16 cases
+  using the vector's test scalar, point and malformed fields. The last
+  case changes the final character of the first master private encoding.
+  Rust verifies each digest before testing rejection. The network cases
+  use vector 1's master point and the [version bytes][hd-version] for
+  mainnet and the shared test networks.
+- [bip39.csv](hd/bip39.csv) uses all 24 English rows from [python-mnemonic
+  vectors.json][hd-english] at `b57a5ad77a981e743f4167ab2f7927a55c1e82a8`
+  under the [MIT license][hd-license]. Each row keeps entropy hex, then
+  hashes the UTF-8 phrase, the raw 64-byte seed and the ASCII master
+  private encoding. [BIP39][hd-passphrase] specifies the passphrase
+  `TREZOR`. The test also recovers the original entropy from each phrase.
+- For each allowed entropy length, [BIP39's checksum rule][hd-checksum]
+  applied to zero bytes gives a phrase beginning with word 0 and ending
+  in word 3, 27, 39, 29 or 102 of the [English list][hd-list], counting
+  from zero. The tests check an empty passphrase and NFKD `e` followed
+  by U+0301. Local mutations cover bad lengths, words, checksum and
+  separators. The [Rust hash oracle][hashes] supplies SHA-512 and
+  HMAC-SHA512 for generated padding cases and [PBKDF2][hd-pbkdf].
+
+[hd-valid]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0032.mediawiki#L218-L287
+[hd-invalid]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0032.mediawiki#L289-L308
+[hd-version]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0032.mediawiki#L129-L144
+[hd-english]: https://github.com/trezor/python-mnemonic/blob/b57a5ad77a981e743f4167ab2f7927a55c1e82a8/vectors.json#L2-L147
+[hd-license]: https://github.com/trezor/python-mnemonic/blob/b57a5ad77a981e743f4167ab2f7927a55c1e82a8/LICENSE
+[hd-passphrase]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0039.mediawiki#L128-L133
+[hd-checksum]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0039.mediawiki#L40-L61
+[hd-list]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0039/english.txt
+[hd-pbkdf]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0039.mediawiki#L90-L98
+
+## Public keys
+
+The [Rust comparisons](../differential/tests/curve.rs) and
+[Rattle tests](../crates/rattle-bitcoin/src/curve.rt) use [BIP340][curve-params]
+and its [vectors][curve-csv] at bitcoin/bips commit
+`3410119719cea7e2f5703393719aa7e907b9da4c` under [CC0-1.0][bip340-license].
+
+- The generator coordinates, field prime `p` and group order `n` follow BIP340.
+  The Rust test stores each coordinate as 32 big-endian bytes in hex.
+  For the public keys in vectors 0 to 4 and 15, and the local cases
+  `x = 1` and `x = p - 3`, Python computed `c = (x**3 + 7) % p` and
+  `y = pow(c, (p + 1) // 4, p)`. We checked `y*y % p == c` and ordered
+  `y` and `p - y` by parity. The x-only lift chooses the even point.
+  Both signs round-trip through SEC1 compressed and uncompressed encodings.
+- Vector 5 has no lift. Vector 14 has `x = p + 1`. We also pair that x with
+  the even y for `x = 1` to catch an incorrect reduction. Other local
+  mutations replace either coordinate with `p`, flip the low y bit,
+  change a header, truncate the key or append a byte. All must fail.
+- Vector 0 maps scalar 3 to the published x coordinate. We check `G + 2G`
+  against it and require `-G + G` to fail. A zero tweak preserves the
+  point. The scalar tests also cover `n - 1`, `n` and a carry beyond
+  bit 255 in the sum modulo `n`. The adapter exchanges only public points
+  and public test tweaks.
+
+[curve-params]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340.mediawiki#L98-L122
+[curve-csv]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0340/test-vectors.csv#L2-L17
+
+## Bitcoin addresses
+
+The [address tests](../differential/tests/address.rs) use all seven
+`scriptPubKey` and `bip350Address` pairs in the [BIP341 wallet vectors][wallet]
+under BSD-3-Clause. They start with the final output key. The test matrix
+also builds five standard script templates and derives their text using
+the Rust codecs and the [Bitcoin Core network parameters][params]. It
+checks each source network against all four requested networks, including
+shared prefixes, uppercase witness text and rejected checksums.
+
+The [BIP notices](BIP-NOTICES) cover the vectors and the [English word
+list][hd-list] in [english.rt](../crates/rattle-bitcoin/src/english.rt).
+The [Trezor notice](hd/TREZOR-LICENSE) covers the English test cases.
+The [hash tests](../crates/rattle-bitcoin/src/sha512.rt) use the one-
+and two-block SHA-512 examples in [RFC 6234](https://www.rfc-editor.org/rfc/rfc6234)
+and HMAC cases 1 and 6 in [RFC 4231](https://www.rfc-editor.org/rfc/rfc4231).
+
+[wallet]: https://github.com/bitcoin/bips/blob/3410119719cea7e2f5703393719aa7e907b9da4c/bip-0341/wallet-test-vectors.json
+[params]: https://github.com/bitcoin/bitcoin/blob/361336edc54e2215eb48f2f0bbd8974327817145/src/kernel/chainparams.cpp

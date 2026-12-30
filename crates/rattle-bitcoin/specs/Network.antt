@@ -1,9 +1,9 @@
 from Prim.Native.Nat use ℕ, ◌≤◌
-from Rattle.rattle_bitcoin.types use address-Network as Network
+from Rattle.rattle_bitcoin.types use address-Address as Address, address-Network as Network
 from native.Bool use eqb, leb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
-from std.List use List
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use refl, ◌≡◌
 
 abbrev pub main : Network → Bool
@@ -52,16 +52,13 @@ prefix text =
 pub separation : (a b : Network) (tag : ℕ)
     → accepts a tag ≡ true → accepts b tag ≡ true
     → (main a ≡ main b) × (3 ≤ tag → witness a ≡ witness b)
-separation a b tag first second = grind
+separation a b tag first second = (grind, λ witness_tag. grind)
 
 pub shared_test : (tag : ℕ) → accepts Network.Testnet tag ≡ accepts Network.Signet tag
 shared_test tag = refl
 
 pub shared_legacy : legacy Network.Regtest ≡ legacy Network.Testnet
 shared_legacy = refl
-
-from Rattle.rattle_bitcoin.types use address-Address as Address
-from std.List use ◌++◌, ◌∷◌
 
 abbrev pub script : Address → List ℕ
 script (Address.P2pkh h) = 118 ∷ 169 ∷ 20 ∷ (h ++ [ 136, 172 ])

@@ -13,6 +13,7 @@ pub mod Curve
 pub mod Bech32
 pub mod Sha512
 pub mod Bip32
+pub mod Mnemonic
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian

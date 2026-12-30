@@ -1,0 +1,126 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::{
+    Network, Xpriv, Xpub, hmac_sha512, mnemonic_entropy, mnemonic_from_entropy,
+    seed_from_mnemonic, sha256, sha512,
+};
+
+fn split(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, fields) = bytes.split_first()?;
+    fields.split_at_checked(*length as usize)
+}
+
+fn network(bytes: &[u8]) -> Option<(Network, &[u8])> {
+    let (tag, rest) = bytes.split_first()?;
+    let net = match *tag {
+        0 => Network::Mainnet,
+        1 => Network::Testnet,
+        2 => Network::Signet,
+        3 => Network::Regtest,
+        _ => return None,
+    };
+    Some((net, rest))
+}
+
+// Network, length-prefixed seed, then big-endian child numbers.
+fn derive(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (net, rest) = network(bytes)?;
+    let (seed, path) = split(rest)?;
+    let (indices, suffix) = path.as_chunks::<4>();
+    if !suffix.is_empty() {
+        return None;
+    }
+    let mut key = Xpriv::master(seed, net)?;
+    for index in indices {
+        key = key.child(u32::from_be_bytes(*index))?;
+    }
+    let private = key.encode()?;
+    let public = key.xpub().encode()?;
+    let parsed = Xpriv::decode(private.as_slice(), net)?;
+    if parsed.encode()?.as_slice() != private.as_slice()
+        || parsed.xpub().encode()?.as_slice() != public.as_slice()
+    {
+        return None;
+    }
+    let mut out = sha256(private.as_slice()).to_vec();
+    out.extend_from_bytes(public.as_slice());
+    Some(out)
+}
+
+// A public encoding and optionally one child number.
+fn watch(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (net, rest) = network(bytes)?;
+    let (text, step) = rest.split_at_checked(111)?;
+    let key = Xpub::decode(text, net)?;
+    if step.is_empty() {
+        return key.encode();
+    }
+    key.child(u32::from_be_bytes(*step.as_array::<4>()?))?.encode()
+}
+
+// Return only digests of private test material.
+fn mnemonic(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (entropy, password) = split(bytes)?;
+    let phrase = mnemonic_from_entropy(entropy)?;
+    if phrase.len() > 215 || mnemonic_entropy(phrase.as_slice())?.as_slice() != entropy {
+        return None;
+    }
+    let seed = seed_from_mnemonic(phrase.as_slice(), str::from_utf8(password).ok()?)?;
+    let private = Xpriv::master(&seed, Network::Mainnet)?.encode()?;
+    let mut out = sha256(phrase.as_slice()).to_vec();
+    out.extend_from_bytes(&sha256(&seed));
+    out.extend_from_bytes(&sha256(private.as_slice()));
+    Some(out)
+}
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, bytes) = request.split_first()?;
+    if bytes.len() > 1024 {
+        return None;
+    }
+    match *op {
+        b's' => Some(sha512(bytes).to_vec()),
+        b'h' => {
+            let (key, message) = split(bytes)?;
+            Some(hmac_sha512(key, message).to_vec())
+        }
+        b'K' => derive(bytes),
+        b'k' => {
+            let (net, text) = network(bytes)?;
+            Xpriv::decode(text, net)?.xpub().encode()
+        }
+        b'P' => watch(bytes),
+        b'V' => {
+            let (net, text) = network(bytes)?;
+            if Xpriv::decode(text, net).is_some() || Xpub::decode(text, net).is_some() {
+                return Some(Vec::new());
+            }
+            None
+        },
+        b'E' => mnemonic(bytes),
+        b'e' => {
+            let _ = mnemonic_from_entropy(bytes)?;
+            Some(Vec::new())
+        }
+        b'm' => mnemonic_entropy(bytes),
+        b'S' => {
+            let (phrase, password) = split(bytes)?;
+            let seed = seed_from_mnemonic(phrase, str::from_utf8(password).ok()?)?;
+            Some(sha256(&seed).to_vec())
+        }
+        _ => None,
+    }
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut request = Vec::new();
+    if io::stdin().take(1026).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2; };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

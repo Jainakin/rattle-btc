@@ -1,0 +1,35 @@
+use std::io::{self, Read};
+
+use rattle_bitcoin::PublicKey;
+
+fn convert(request: &[u8]) -> Option<Vec<u8>> {
+    let (op, input) = request.split_first()?;
+    let key = match *op {
+        b'x' => PublicKey::from_x_only(*input.as_array()?)?,
+        b'p' => PublicKey::parse(input)?,
+        b't' => {
+            let (point, tweak) = input.split_at_checked(33)?;
+            let child = PublicKey::parse(point)?.add_tweak(*tweak.as_array()?)?;
+            return Some(child.x_only().to_vec());
+        }
+        _ => return None,
+    };
+    let mut out = key.compressed().to_vec();
+    out.extend_from_bytes(&key.uncompressed());
+    out.extend_from_bytes(&key.x_only());
+    Some(out)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    // One operation byte, at most 65 payload bytes, and one byte to catch trailing input.
+    let mut request = Vec::new();
+    if io::stdin().take(67).read_to_end(&mut request).is_err() {
+        return 1;
+    }
+    let Some(output) = convert(&request) else { return 2 };
+    match io::write_all(1, &output) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
