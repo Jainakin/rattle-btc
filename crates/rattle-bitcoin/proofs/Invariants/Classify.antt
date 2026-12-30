@@ -1,0 +1,6 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from RattleOwnership.References use RefValue
+from std.List use List
+
+abbrev pub classify-keys-size : RefValue (List ℕ) → ℕ → ℕ → ℕ
+classify-keys-size _ _ seen = 20 - seen

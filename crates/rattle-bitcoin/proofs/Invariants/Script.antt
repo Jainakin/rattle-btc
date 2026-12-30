@@ -1,0 +1,16 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Script {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_bitcoin.crate.given {𝓁} as given
+from Rattle.rattle_bitcoin.specs.Script use scan
+from native.List use length
+from Prim.Native.Nat use ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub script-scan : given.script-scan-given
+script-scan = record {
+    loop-_step = λ now.
+        (length now.rest.now ≤ length now._step-iterator)
+        × (scan now._step-iterator now.rest.now now.strict now.pushes
+            ≡ scan now.bytes.now now.bytes.now now.strict now.pushes);
+}

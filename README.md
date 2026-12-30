@@ -63,13 +63,17 @@ read-only repository access and publishes no packages.
    exits with zero. It changes the promised exit status to one in a temporary copy
    and requires the prover to reject it.
 2. [The regtest check](tests/regtest/smoke.py) starts Bitcoin Core 32.2 with a
-   temporary datadir, no wallet and no peer connections. It mines two blocks,
-   checks the height and tip, then stops the node.
+   temporary datadir, no wallet and no peer connections. It checks the tip at
+   height two and compares output classes with `decodescript`. It mines 101
+   more blocks and asks `testmempoolaccept` to evaluate two spends of the same
+   mature P2SH coinbase. Core accepts one and rejects the other. Neither
+   transaction enters the mempool. The check then stops the node.
 3. [The full gates](scripts/gates.py) run `bazel build //...` and `bazel test //...`.
    [The byte library](smoke/byte) proves that `echo` returns its input for every
    byte. `//smoke/byte:byte_test` checks 0, 42 and 255.
-4. Rust tests run the [serialization](differential/tests/compact_size.rs)
-   and [hash](differential/tests/hashes.rs) binaries on [independent fixtures](vectors/README.md),
+4. Rust tests run the [serialization](differential/tests/compact_size.rs),
+   [hash](differential/tests/hashes.rs), [field](differential/tests/fields.rs)
+   and [script](differential/tests/script.rs) binaries on [independent fixtures](vectors/README.md),
    generated inputs and malformed requests. They check the full output
    and distinguish a rejected input from an I/O error or a crash. Cargo uses
    the [locked revisions](differential/Cargo.lock) with incremental compilation

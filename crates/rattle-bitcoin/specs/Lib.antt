@@ -5,6 +5,9 @@ pub mod Merkle
 pub mod Amount
 pub mod Locks
 pub mod Outpoint
+pub mod Script
+pub mod Scriptnum
+pub mod Classify
 
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
 from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
