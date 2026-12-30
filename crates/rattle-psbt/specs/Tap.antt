@@ -1,0 +1,11 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Sequences.Slice.Nested use flattened
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_psbt.specs.Update use origin
+from Rattle.rattle_psbt.specs.Wire use Bytes
+from native.List use length
+from std.List use List, ◌++◌
+
+abbrev pub derivation : List Bytes → Bytes → List ℕ → Bytes
+derivation leaves fingerprint path =
+    (encode (length leaves) ++ flattened leaves) ++ origin fingerprint path

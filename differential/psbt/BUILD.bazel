@@ -4,6 +4,7 @@ rattle_binary(
     name = "psbt",
     visibility = ["//visibility:private"],
     deps = [
+        "//crates/rattle-bitcoin:rattle_bitcoin",
         "//crates/rattle-psbt:rattle_psbt",
         "@rattle//library/std",
     ],

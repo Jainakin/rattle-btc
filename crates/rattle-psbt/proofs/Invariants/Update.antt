@@ -1,0 +1,18 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Update {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_psbt.crate.given {𝓁} as given
+from Rattle.rattle_psbt.specs.Update use child, lookup
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub update-impl-Map-get : given.update-impl-Map-get-given
+update-impl-Map-get = record {
+    loop-pair = λ now. lookup now.key.now now.pair-iterator ≡ lookup now.key.now now.self.now.pairs;
+}
+
+abbrev pub update-origin : given.update-origin-given
+update-origin = record {
+    loop-index = λ now. foldl child now.out now.index-iterator
+        ≡ foldl child now.args.fingerprint now.args.path.now;
+}

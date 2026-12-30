@@ -52,3 +52,35 @@ fn check_map_counts_before_writing() -> u8 {
     if psbt.encode().is_some() { return 2; }
     0
 }
+
+#[test]
+fn atomic_script_update() -> u8 {
+    use super::Scope;
+
+    // Zero inputs, one output paying one satoshi to an empty script.
+    let raw = [
+        0x70, 0x73, 0x62, 0x74, 0xff, 1, 0, 19,
+        2, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 2, 0xf0, 7, 1, 9, 0,
+    ];
+    let Some(mut psbt) = Psbt::decode(&raw) else { return 1; };
+    if !psbt.set_redeem_script(Scope::Output(0), &[0x51]) {
+        return 2;
+    }
+    let Some(updated) = psbt.encode() else { return 3; };
+    let mut expected = raw.as_slice().split_at(raw.len() - 1).0.to_vec();
+    expected.extend_from_bytes(&[1, 0, 1, 0x51, 0]);
+    if updated != expected {
+        return 4;
+    }
+    if !psbt.set_redeem_script(Scope::Output(0), &[0x51])
+        || psbt.set_redeem_script(Scope::Output(0), &[0x52])
+        || psbt.set_redeem_script(Scope::Output(1), &[0x51])
+        || psbt.set_redeem_script(Scope::Input(0), &[0x51])
+        || psbt.set_bip32_derivation(Scope::Output(0), &[0; 33], [0; 4], &[1])
+    {
+        return 5;
+    }
+    if psbt.encode() != Some(updated) { return 6; }
+    0
+}

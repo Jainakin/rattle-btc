@@ -9,7 +9,7 @@ use rattle_bitcoin::{
 ghost { use Rattle.rattle_bitcoin.specs.Compact as compact };
 ghost { use Rattle.rattle_psbt.specs.Fields as checks };
 
-fn unsigned(inputs: &[TxIn]) -> bool
+pub(crate) fn unsigned(inputs: &[TxIn]) -> bool
     ensures { result ≡ checks.unsigned inputs.now }
 {
     for input in inputs {
@@ -168,7 +168,9 @@ fn input_field(kind: u64, data: &[u8], value: &[u8], version: u32) -> bool {
         return false;
     }
     match kind {
-        0x00 => data.is_empty() && Transaction::decode(value).is_some(),
+        // The complete previous transaction is decoded and checked against
+        // the referenced output in funding::valid.
+        0x00 => data.is_empty(),
         0x01 => data.is_empty() && witness_utxo(value),
         0x02 => partial_signature(data, value),
         0x03 => data.is_empty() && value.len() == 4,
@@ -186,6 +188,7 @@ fn input_field(kind: u64, data: &[u8], value: &[u8], version: u32) -> bool {
         0x10 => value.len() == 4,
         0x11 => locktime(value, true),
         0x12 => locktime(value, false),
+        0x13 | 0x14 | 0x15 | 0x16 | 0x17 | 0x18 => crate::tap::input(kind, data, value),
         _ => true,
     }
 }
@@ -222,6 +225,7 @@ pub(crate) fn valid_output(map: &Map, version: u32) -> bool
             2 => derivation(data, value),
             3 => version == 2 && data.is_empty() && value.len() == 8,
             4 => version == 2 && data.is_empty(),
+            5 | 6 | 7 => crate::tap::output(kind, data, value),
             _ => true,
         };
         if !valid {

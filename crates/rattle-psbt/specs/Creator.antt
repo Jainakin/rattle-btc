@@ -1,0 +1,52 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, TxIn, TxOut, serialize
+from Rattle.rattle_psbt.specs.Fields use unsigned
+from Rattle.rattle_psbt.types use Map, Pair, Psbt
+from native.Bool use eqb, leb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub pair : ℕ → Bytes → Pair
+pair tag value = record { key = [ tag ]; value = value }
+
+abbrev pub v2_global : ℕ → ℕ → ℕ → ℕ → ℕ → Map
+v2_global version fallback inputs outputs flags =
+    let required = [ pair 2 (little_endian 4 version), pair 3 (little_endian 4 fallback),
+                     pair 4 (encode inputs), pair 5 (encode outputs) ] in
+    let permissions = cond (eqb flags 0) [] [ pair 6 [ flags ] ] in
+    record { pairs = (required ++ permissions) ++ [ pair 0xfb [ 2, 0, 0, 0 ] ] }
+
+abbrev pub empty : ℕ → ℕ → Bool → Bool → Option Psbt
+empty version fallback add_inputs add_outputs =
+    let flags = cond add_inputs 1 0 + cond add_outputs 2 0 in
+    cond (eqb flags 0 || (leb 2 version && ltb version 2147483648))
+      (some (record { global = v2_global version fallback 0 0 flags; inputs = []; outputs = [] }))
+      none
+
+abbrev pub input : Bool → List Map → TxIn → List Map
+input v2 maps x =
+    let point = x.previous_output in
+    let fields = [ pair 14 point.txid.bytes, pair 15 (little_endian 4 point.vout) ] in
+    let seq = cond (eqb x.sequence 4294967295) [] [ pair 16 (little_endian 4 x.sequence) ] in
+    maps ++ [ record { pairs = cond v2 (fields ++ seq) [] } ]
+
+abbrev pub output : Bool → List Map → TxOut → List Map
+output v2 maps x =
+    let fields = [ pair 3 (little_endian 8 x.value), pair 4 x.script_pubkey ] in
+    maps ++ [ record { pairs = cond v2 fields [] } ]
+
+abbrev pub Created : Bool → Tx → Psbt → Type 0
+Created v2 tx p =
+    let bytes = serialize tx false in
+    let n = length tx.inputs in
+    let m = length tx.outputs in
+    let global = cond v2 (v2_global tx.version tx.lock_time n m 0)
+                         (record { pairs = [ pair 0 bytes ] }) in
+    (unsigned tx.inputs ≡ true) × (length bytes ≤ 4000000) × (p.global ≡ global)
+    × (length p.inputs ≡ n) × (p.inputs ≡ foldl (input v2) [] tx.inputs)
+    × (length p.outputs ≡ m) × (p.outputs ≡ foldl (output v2) [] tx.outputs)

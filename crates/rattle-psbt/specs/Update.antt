@@ -1,0 +1,24 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.rattle_psbt.types use Pair
+from std.Bool use cond
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+abbrev pub Bytes : Type 0
+Bytes = List ℕ
+
+abbrev pub lookup : Bytes → List Pair → Option Bytes
+lookup _ [] = none
+lookup key (p ∷ rest) = cond (list_eq (λ x y. is_eq (nat_cmp x y)) p.key key)
+    (some p.value) (lookup key rest)
+
+abbrev pub pushed : List Pair → Bytes → Bytes → List Pair
+pushed pairs key value = pairs ++ [ record { key = key; value = value } ]
+
+abbrev pub child : Bytes → ℕ → Bytes
+child bytes index = bytes ++ little_endian 4 index
+
+abbrev pub origin : Bytes → List ℕ → Bytes
+origin fingerprint path = foldl child fingerprint path

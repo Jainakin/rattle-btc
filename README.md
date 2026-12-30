@@ -215,6 +215,27 @@ For interoperability, stay within that range. Decoding checks map structure
 and field formats. It does not establish that an input is spendable or
 that a signature authorizes the transaction.
 
+Use [`Psbt::create_v0` or `create_v2`](crates/rattle-psbt/src/creator.rt)
+with an unsigned transaction. Both reject nonempty scriptSigs or witness
+stacks. For a separate v2 Constructor, `empty_v2` starts with zero inputs
+and outputs and lets you grant permission to add either.
+
+[Updater methods](crates/rattle-psbt/src/update.rt) add scripts, key
+origins, sighash types and missing v2 sequences. Use `Scope::Input(i)`
+or `Scope::Output(i)` for fields shared by both maps. A repeated field
+with identical bytes succeeds. A conflict or invalid update returns
+`false` and leaves the PSBT unchanged. Each update validates a full copy.
+
+[Funding checks](crates/rattle-psbt/src/funding.rt) run on decode, encode
+and update. A non-witness UTXO must match the stripped txid and contain
+the referenced output. A witness UTXO supplied alongside it must match
+that output exactly. A witness UTXO alone cannot establish its origin.
+
+[Taproot setters](crates/rattle-psbt/src/tap.rt) check x-only keys,
+control block structure and depth-first script trees. Imports preserve
+even leaf versions. Setters also reject BIP341's reserved `0x50`. These
+checks do not verify a spending commitment or execute scripts.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

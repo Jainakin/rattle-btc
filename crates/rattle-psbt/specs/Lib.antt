@@ -2,3 +2,7 @@ pub mod Base64
 pub mod Fields
 pub mod Unique
 pub mod Wire
+pub mod Update
+pub mod Creator
+pub mod Funding
+pub mod Tap

@@ -18,6 +18,7 @@ rattle_library(
         "//differential/hd:__pkg__",
         "//differential/hashes:__pkg__",
         "//differential/pow:__pkg__",
+        "//differential/psbt:__pkg__",
         "//differential/script:__pkg__",
         "//differential/sighash:__pkg__",
         "//differential/signatures:__pkg__",

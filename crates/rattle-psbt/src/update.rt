@@ -1,0 +1,146 @@
+//! Add a field once, preserving the original PSBT on any error.
+
+use crate::{Map, Pair, Psbt, Scope};
+use rattle_bitcoin::Sequence;
+
+ghost { use Rattle.rattle_psbt.specs.Update as edit };
+ghost { use Rattle.rattle_psbt.specs.Wire as wire };
+ghost { from std.List use foldl };
+
+impl Map {
+    /// Match an entire serialized key, including the type and key data.
+    pub fn get(&self, key: &[u8]) -> Option<&[u8]>
+        ensures {
+            elim result [
+              | Some raw ↦ edit.lookup key.now self.now.pairs ≡ Some raw.now
+              | None ↦ edit.lookup key.now self.now.pairs ≡ None
+            ]
+        }
+    {
+        for pair in self.pairs.as_slice() {
+            if pair.key.as_slice() == key {
+                return Some(pair.value.as_slice());
+            }
+        }
+        None
+    }
+
+    fn attach(&mut self, key: &[u8], value: &[u8]) -> bool
+        ensures preserved {
+            (self.new.pairs ≡ self.old.pairs)
+              ⊎ (self.new.pairs ≡ edit.pushed self.old.pairs key.now value.now)
+        }
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+    {
+        if let Some(previous) = self.get(key) {
+            return previous == value;
+        }
+        self.pairs.push(Pair { key: key.to_vec(), value: value.to_vec() });
+        true
+    }
+}
+
+// A fingerprint occupies four bytes. Each path step adds a little-endian u32.
+pub(crate) fn origin(fingerprint: [u8; 4], path: &[u32]) -> Option<Vec<u8>>
+    ensures { elim result [ Some b ↦ b ≡ edit.origin fingerprint path.now | None ↦ ⊤ ] }
+{
+    if path.len() > (33_554_432 - 4) / 4 {
+        return None;
+    }
+    let mut out = fingerprint.to_vec();
+    for index in path {
+        out.extend_from_bytes(&index.to_le_bytes());
+    }
+    Some(out)
+}
+
+fn signed(inputs: &[Map]) -> bool {
+    for input in inputs {
+        for pair in input.pairs.as_slice() {
+            let Some((tag, _)) = pair.key.as_slice().split_first() else { return true; };
+            if *tag == 2 || *tag == 7 || *tag == 8 || *tag == 0x13 || *tag == 0x14 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl Psbt {
+    // Cross-map checks need the complete candidate. Commit it only after
+    // the same validation used for serialization has succeeded.
+    pub(crate) fn put(&mut self, scope: Scope, key: &[u8], value: &[u8]) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        if key.is_empty() || key.len() > 33_554_432 || value.len() > 33_554_432 {
+            return false;
+        }
+        let mut candidate = self.clone();
+        let target = match scope {
+            Scope::Input(index) => candidate.inputs.as_mut_slice().get_mut(index),
+            Scope::Output(index) => candidate.outputs.as_mut_slice().get_mut(index),
+        };
+        let Some(map) = target else { return false; };
+        if !map.attach(key, value) || candidate.encode().is_none() {
+            return false;
+        }
+        *self = candidate;
+        true
+    }
+
+    pub fn set_redeem_script(&mut self, scope: Scope, script: &[u8]) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        let tag = match scope { Scope::Input(_) => 4, Scope::Output(_) => 0 };
+        self.put(scope, &[tag], script)
+    }
+
+    pub fn set_witness_script(&mut self, scope: Scope, script: &[u8]) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        let tag = match scope { Scope::Input(_) => 5, Scope::Output(_) => 1 };
+        self.put(scope, &[tag], script)
+    }
+
+    /// Preserve the supplied SEC public key encoding. The fingerprint is
+    /// already in wire order and each child number includes its hardened bit.
+    pub fn set_bip32_derivation(
+        &mut self, scope: Scope, public_key: &[u8], fingerprint: [u8; 4], path: &[u32],
+    ) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        if public_key.len() != 33 && public_key.len() != 65 {
+            return false;
+        }
+        let Some(value) = origin(fingerprint, path) else { return false; };
+        let tag = match scope { Scope::Input(_) => 6, Scope::Output(_) => 2 };
+        let mut key = Vec::from([tag]);
+        key.extend_from_bytes(public_key);
+        self.put(scope, key.as_slice(), value.as_slice())
+    }
+
+    /// Store the full 32-bit PSBT field. Signers decide which modes they support.
+    pub fn set_sighash_type(&mut self, index: usize, kind: u32) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        self.put(Scope::Input(index), &[3], &kind.to_le_bytes())
+    }
+
+    /// Add a missing v2 sequence before signing. A change can invalidate
+    /// signatures on other inputs, so check the entire transaction.
+    pub fn set_sequence(&mut self, index: usize, sequence: Sequence) -> bool
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+        ensures accepted { result ≡ true → wire.distinct self.new ≡ true }
+    {
+        let Some(input) = self.inputs.as_slice().get(index) else { return false; };
+        if input.get(&[0x10]).is_none() && signed(self.inputs.as_slice()) {
+            return false;
+        }
+        self.put(Scope::Input(index), &[0x10], &sequence.encode())
+    }
+}
