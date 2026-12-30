@@ -1,32 +1,14 @@
 #[path = "common/bnb_bdk.rs"]
 mod bdk;
+#[path = "common/coins.rs"]
+mod coins;
 mod common;
 
+use coins::{append_request, Coin, BINARY, MONEY};
 use common::{accepted, compare};
 use std::collections::BTreeSet;
 
-const BINARY: &str = "../bazel-bin/differential/coinselect/coinselect";
 const CHANGE: (u64, u64, u64) = (34, 0, 66);
-const MONEY: u64 = 2_100_000_000_000_000;
-
-#[derive(Clone, Copy, Debug)]
-struct Coin {
-    id: u32,
-    value: u64,
-    script: u64,
-    witness: u64,
-}
-
-impl Coin {
-    fn new(id: u32, value: u64, script: u64, witness: u64) -> Self {
-        Self {
-            id,
-            value,
-            script,
-            witness,
-        }
-    }
-}
 
 #[derive(Debug, PartialEq)]
 struct Selection {
@@ -53,29 +35,11 @@ fn request(
     change: (u64, u64, u64),
     budget: u64,
 ) -> Vec<u8> {
-    let mut bytes: Vec<_> = [
-        rate,
-        later,
-        change.0,
-        change.1,
-        change.2,
-        budget,
-        payments.len() as u64,
-    ]
-    .into_iter()
-    .flat_map(u64::to_be_bytes)
-    .collect();
-    for &(value, len) in payments {
-        bytes.extend(value.to_be_bytes());
-        bytes.extend(len.to_be_bytes());
-    }
-    for c in coins {
-        bytes.extend([0; 32]);
-        bytes.extend(c.id.to_le_bytes());
-        bytes.extend(c.value.to_be_bytes());
-        bytes.extend(c.script.to_be_bytes());
-        bytes.extend(c.witness.to_be_bytes());
-    }
+    let mut bytes: Vec<_> = [rate, later, change.0, change.1, change.2, budget]
+        .into_iter()
+        .flat_map(u64::to_be_bytes)
+        .collect();
+    append_request(&mut bytes, coins, payments);
     bytes
 }
 

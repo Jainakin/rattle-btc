@@ -328,6 +328,29 @@ a higher long-term rate can favor spending a heavier input now.
   breakdown when a match exists. Check that your input estimates cover
   the signed sizes. The selector does not check spendability or relay policy.
 
+## Single Random Draw
+
+Use [`single_random_draw`](crates/rattle-coinselect/src/draw.rt) with
+the same candidates and payments, a change script, and `DrawParams`.
+Supply a 64-bit seed, transaction fee rate and dust relay rate. Replaying
+the same ordered request gives the same input indices in draw order.
+Reordering the candidates can change the result. The seed offers no
+privacy guarantee.
+
+The draw stops once the inputs cover the payments and fee. It then
+prices the transaction with one more output. If the remaining value is
+positive and at least the dust threshold, `Draw.change` contains a
+`TxOut` with that value and your script. Otherwise the fee absorbs the
+remainder. At the default relay rate, 330 sat left after pricing P2WSH
+change creates an output. With 329 sat left, the output is omitted.
+
+`InsufficientFunds(missing)` reports the shortfall for this draw.
+`WeightLimit` means the weight cap blocked funding or spendable change.
+`InvalidRequest` covers malformed inputs and out-of-range calculations.
+Supply a change script you control. The selector checks the [funding
+rules](tasks/M3.T03.md) and relies on you for script validity and signed
+input sizes.
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

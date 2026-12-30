@@ -1,0 +1,171 @@
+//! Seeded selection without replacement. The caller supplies the candidate order.
+
+use crate::{Candidate, FeeRate, Payment, TxWeight, Weight, dust_threshold};
+use crate::selection::{MAX_WEIGHT, available, gather, target};
+use crate::unique::unique;
+use rattle_bitcoin::{Amount, TxOut};
+
+ghost { use Rattle.rattle_coinselect.specs.Draw as draw };
+
+#[derive(Clone, Copy)]
+pub struct DrawParams {
+    pub seed: u64,
+    pub fee_rate: FeeRate,
+    pub dust_relay_rate: FeeRate,
+}
+
+#[derive(Clone, Copy)]
+pub enum DrawError {
+    InvalidRequest,
+    WeightLimit,
+    /// Additional satoshis needed by this draw before adding change.
+    InsufficientFunds(u64),
+}
+
+#[derive(Drop)]
+pub struct Draw {
+    pub indices: Vec<usize>,
+    pub total: Amount,
+    pub weight: Weight,
+    pub fee: Amount,
+    pub minimum_fee: Amount,
+    pub change: Option<TxOut>,
+}
+
+// Calculate both fees on whole transactions. Adding one output can grow
+// the output count and alter the last fractional satoshi of the charge.
+fn settle(
+    indices: Vec<usize>, total: Amount, tx: TxWeight, pay: Amount,
+    script: &[u8], params: DrawParams,
+) -> Result<Draw, DrawError>
+    ensures {
+        elim result [
+          | Ok d ↦ (d.indices ≡ indices) × (d.total ≡ total)
+              × draw.Paid tx script.now params.fee_rate params.dust_relay_rate
+                  pay total d.weight d.fee d.minimum_fee d.change
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let invalid = DrawError::InvalidRequest;
+    let remainder = total.checked_sub(pay).ok_or(invalid)?;
+    let threshold = dust_threshold(script, params.dust_relay_rate).ok_or(invalid)?;
+    let larger = tx.with_output(script.len() as u64).ok_or(invalid)?;
+    let weight = larger.weight().ok_or(invalid)?;
+    let fee = params.fee_rate.fee(weight).ok_or(invalid)?;
+    if let Some(value) = remainder.checked_sub(fee) {
+        if value.to_sat() > 0 && value.to_sat() >= threshold.to_sat() {
+            if weight.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
+            let out = TxOut { value, script_pubkey: script.to_vec() };
+            return Ok(Draw { indices, total, weight, fee, minimum_fee: fee, change: Some(out) });
+        }
+    }
+    let weight = tx.weight().ok_or(invalid)?;
+    if weight.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
+    let minimum_fee = params.fee_rate.fee(weight).ok_or(invalid)?;
+    if remainder.to_sat() < minimum_fee.to_sat() { return Err(invalid); }
+    Ok(Draw { indices, total, weight, fee: remainder, minimum_fee, change: None })
+}
+
+/// For a given seed and ordered request the result is reproducible.
+/// The seed is public test data. SplitMix64 provides no privacy guarantee.
+pub fn single_random_draw(
+    coins: &[Candidate], payments: &[Payment], change_script: &[u8], params: DrawParams,
+) -> Result<Draw, DrawError>
+    ensures selected {
+        elim result [
+          | Ok d ↦ draw.Valid coins.now payments.now change_script.now params.fee_rate
+              params.dust_relay_rate d.indices d.total d.weight d.fee d.minimum_fee d.change
+          | Err _ ↦ ⊤
+        ]
+    }
+{
+    let invalid = DrawError::InvalidRequest;
+    if payments.is_empty() || change_script.is_empty() || change_script.len() > 10_000
+        || change_script[0] == 0x6a { return Err(invalid); }
+    available(coins).ok_or(invalid)?;
+    let (pay, base) = target(payments).ok_or(invalid)?;
+    let indices = choose(coins, pay, base, params)?;
+    if indices.is_empty() { return Err(invalid); }
+    let (total, tx, keys) = gather(coins, indices.as_slice(), base).ok_or(invalid)?;
+    if !unique(keys.as_slice()) { return Err(invalid); }
+    settle(indices, total, tx, pay, change_script, params)
+}
+
+// SplitMix64 advances modulo 2^64. Only the generator wraps.
+fn next_word(state: &mut u64) -> u64 {
+    *state = (*state).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let x = (*state ^ (*state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let y = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    y ^ (y >> 31)
+}
+
+// Pick a slot by the high half of the scaled word, then fill it with
+// the last remaining index. No retries or draws with replacement.
+fn take(pool: &mut Vec<usize>, state: &mut u64) -> Option<usize> {
+    let scaled = (next_word(state) as u128).checked_mul(pool.len() as u128)?;
+    let position = (scaled >> 64) as usize;
+    let last = pool.pop()?;
+    if position == pool.len() { return Some(last); }
+    let slot = pool.as_mut_slice().get_mut(position)?;
+    let index = *slot;
+    *slot = last;
+    Some(index)
+}
+
+fn choose(
+    coins: &[Candidate], pay: Amount, mut tx: TxWeight, params: DrawParams,
+) -> Result<Vec<usize>, DrawError> {
+    let invalid = DrawError::InvalidRequest;
+    let mut pool = Vec::with_capacity(coins.len());
+    for i in 0..coins.len() { pool.push(i); }
+    let mut state = params.seed;
+    let mut indices = Vec::new();
+    let mut total = Amount::from_sat(0).ok_or(invalid)?;
+    let base = tx.weight().ok_or(invalid)?;
+    if base.to_wu() > MAX_WEIGHT { return Err(DrawError::WeightLimit); }
+    let mut fee = params.fee_rate.fee(base).ok_or(invalid)?;
+    // Even a zero-value payment at a zero rate needs one input.
+    let needs_value = pay.to_sat() != 0 || fee.to_sat() != 0;
+    if !needs_value && coins.is_empty() { return Err(invalid); }
+    let mut too_heavy = false;
+    for _step in 0..coins.len() {
+        let i = take(&mut pool, &mut state).ok_or(invalid)?;
+        let coin = coins.get(i).ok_or(invalid)?;
+        let next = tx.with_input(coin.weight).ok_or(invalid)?;
+        let weight = next.weight().ok_or(invalid)?;
+        if weight.to_wu() > MAX_WEIGHT {
+            too_heavy = true;
+            continue;
+        }
+        let price = params.fee_rate.fee(weight).ok_or(invalid)?;
+        let marginal = price.checked_sub(fee).ok_or(invalid)?;
+        if needs_value && coin.value.to_sat() <= marginal.to_sat() { continue; }
+        indices.push(i);
+        total = total.checked_add(coin.value).ok_or(invalid)?;
+        tx = next;
+        fee = price;
+        if total.to_sat() >= pay.to_sat().checked_add(fee.to_sat()).ok_or(invalid)? {
+            return Ok(indices);
+        }
+    }
+    if too_heavy { return Err(DrawError::WeightLimit); }
+    let need = pay.to_sat().checked_add(fee.to_sat()).ok_or(invalid)?;
+    let missing = need.checked_sub(total.to_sat()).ok_or(invalid)?;
+    Err(DrawError::InsufficientFunds(missing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_word;
+
+    #[test]
+    fn splitmix64_reference_words() -> u8 {
+        let mut seed = 0;
+        if next_word(&mut seed) != 0xe220_a839_7b1d_cdaf { return 1; }
+        if next_word(&mut seed) != 0x6e78_9e6a_a1b9_65f4 { return 2; }
+        let mut high = u64::MAX;
+        if next_word(&mut high) != 0xe4d9_7177_1b65_2c20 { return 3; }
+        0
+    }
+}

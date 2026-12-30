@@ -1,6 +1,9 @@
 //! Test protocol: big-endian u64 fields and 36-byte consensus outpoints.
 use rattle_bitcoin::{Amount, OutPoint};
-use rattle_coinselect::{BnbParams, Candidate, FeeRate, InputWeight, Payment, branch_and_bound};
+use rattle_coinselect::{
+    BnbParams, Candidate, DrawError, DrawParams, FeeRate, InputWeight, Payment,
+    branch_and_bound, single_random_draw,
+};
 use std::io::{self, Read};
 
 fn word(bytes: &[u8]) -> Option<(u64, &[u8])> {
@@ -14,18 +17,8 @@ fn estimate(bytes: &[u8]) -> Option<(InputWeight, &[u8])> {
     Some((InputWeight::new(script, witness)?, rest))
 }
 
-fn pick(bytes: &[u8]) -> Option<Vec<u8>> {
-    let (rate, rest) = word(bytes)?;
-    let (later, rest) = word(rest)?;
-    let (change_script_len, rest) = word(rest)?;
-    let (change_spend, rest) = estimate(rest)?;
-    let (max_nodes, rest) = word(rest)?;
-    let params = BnbParams {
-        fee_rate: FeeRate::from_sat_per_kvb(rate),
-        long_term_rate: FeeRate::from_sat_per_kvb(later),
-        change_script_len, change_spend, max_nodes,
-    };
-    let (count, mut rest) = word(rest)?;
+fn request(bytes: &[u8]) -> Option<(Vec<Candidate>, Vec<Payment>)> {
+    let (count, mut rest) = word(bytes)?;
     if count > (rest.len() / 16) as u64 { return None; }
     let mut payments = Vec::new();
     for _step in 0..count {
@@ -45,6 +38,21 @@ fn pick(bytes: &[u8]) -> Option<Vec<u8>> {
             outpoint: OutPoint::decode(raw)?, value: Amount::from_sat(value)?, weight,
         });
     }
+    Some((coins, payments))
+}
+
+fn pick(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (rate, rest) = word(bytes)?;
+    let (later, rest) = word(rest)?;
+    let (change_script_len, rest) = word(rest)?;
+    let (change_spend, rest) = estimate(rest)?;
+    let (max_nodes, rest) = word(rest)?;
+    let params = BnbParams {
+        fee_rate: FeeRate::from_sat_per_kvb(rate),
+        long_term_rate: FeeRate::from_sat_per_kvb(later),
+        change_script_len, change_spend, max_nodes,
+    };
+    let (coins, payments) = request(rest)?;
     let result = branch_and_bound(coins.as_slice(), payments.as_slice(), params)?;
     let mut out = result.visited.to_be_bytes().to_vec();
     let done: u64 = if result.complete { 1 } else { 0 };
@@ -62,14 +70,59 @@ fn pick(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn draw(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (seed, rest) = word(bytes)?;
+    let (rate, rest) = word(rest)?;
+    let (relay, rest) = word(rest)?;
+    let (len, rest) = word(rest)?;
+    if len > rest.len() as u64 { return None; }
+    let (script, rest) = rest.split_at_checked(len as usize)?;
+    let (coins, payments) = request(rest)?;
+    let params = DrawParams {
+        seed, fee_rate: FeeRate::from_sat_per_kvb(rate),
+        dust_relay_rate: FeeRate::from_sat_per_kvb(relay),
+    };
+    let result = single_random_draw(coins.as_slice(), payments.as_slice(), script, params);
+    let selected = match result {
+        Err(DrawError::InvalidRequest) => return None,
+        Err(DrawError::WeightLimit) => return Some(2u64.to_be_bytes().to_vec()),
+        Err(DrawError::InsufficientFunds(missing)) => {
+            let mut out = 1u64.to_be_bytes().to_vec();
+            out.extend_from_bytes(&missing.to_be_bytes());
+            return Some(out);
+        }
+        Ok(selected) => selected,
+    };
+    let mut out = 0u64.to_be_bytes().to_vec();
+    out.extend_from_bytes(&selected.total.to_sat().to_be_bytes());
+    out.extend_from_bytes(&selected.weight.to_wu().to_be_bytes());
+    out.extend_from_bytes(&selected.fee.to_sat().to_be_bytes());
+    out.extend_from_bytes(&selected.minimum_fee.to_sat().to_be_bytes());
+    if let Some(change) = selected.change {
+        out.extend_from_bytes(&change.value.to_sat().to_be_bytes());
+        out.extend_from_bytes(&(change.script_pubkey.len() as u64).to_be_bytes());
+        out.extend_from_bytes(change.script_pubkey.as_slice());
+    } else {
+        out.extend_from_bytes(&[0; 16]);
+    }
+    for i in selected.indices.as_slice() {
+        out.extend_from_bytes(&(*i as u64).to_be_bytes());
+    }
+    Some(out)
+}
+
 #[unconfined]
 fn main() -> u8 {
     let mut request = Vec::new();
     if io::stdin().take(1_048_577).read_to_end(&mut request).is_err() { return 1; }
     if request.len() > 1_048_576 { return 2; }
     let Some((op, bytes)) = request.as_slice().split_first() else { return 2; };
-    if *op != b'B' { return 2; }
-    let Some(out) = pick(bytes) else { return 2; };
+    let reply = match *op {
+        b'B' => pick(bytes),
+        b'D' => draw(bytes),
+        _ => None,
+    };
+    let Some(out) = reply else { return 2; };
     match io::write_all(1, out.as_slice()) {
         Ok(()) => 0,
         Err(_) => 1,

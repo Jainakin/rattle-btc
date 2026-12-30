@@ -1,11 +1,9 @@
 //! Depth-first changeless search. Only the chosen indices cross into selection verification.
 
 use crate::{BnbParams, Candidate, FeeRate, TxWeight, Weight};
+use crate::selection::{MAX_WEIGHT, available};
 use rattle_bitcoin::Amount;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
-
-const MAX_WEIGHT: u64 = 4_000_000;
 
 #[derive(Clone, Copy)]
 struct Ranked {
@@ -20,15 +18,11 @@ fn prepare(
     coins: &[Candidate], mut all: TxWeight, rate: FeeRate,
 ) -> Option<(Vec<Ranked>, Amount, u64)> {
     let mut ordered = Vec::with_capacity(coins.len());
-    let mut seen: BTreeSet<Vec<u8>> = BTreeSet::new();
-    let mut available = Amount::from_sat(0)?;
+    let available = available(coins)?;
     for coin in coins {
         let key = coin.outpoint.encode();
-        if coin.outpoint.is_null() || !seen.insert(key.to_vec()) { return None; }
-        available = available.checked_add(coin.value)?;
         all = all.with_input(coin.weight)?;
         let wu = coin.weight.weight().to_wu();
-        if wu > MAX_WEIGHT { return None; }
         let cost = (rate.to_sat_per_kvb() as i128).checked_mul(wu as i128)?;
         let value = (coin.value.to_sat() as i128).checked_mul(4000)?;
         let index = ordered.len();
