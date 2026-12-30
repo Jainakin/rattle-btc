@@ -1,0 +1,13 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌/◌
+from Rattle.rattle_bitcoin.specs.Amount use check
+from std.Option use Option
+
+abbrev pub vsize : ℕ → ℕ
+vsize wu = (wu + 3) / 4
+
+-- Transaction fees round to a vbyte first. A marginal spend uses WU directly.
+abbrev pub vb_fee : ℕ → ℕ → Option ℕ
+vb_fee rate vb = check ((rate * vb + 999) / 1000)
+
+abbrev pub wu_fee : ℕ → ℕ → Option ℕ
+wu_fee rate wu = check ((rate * wu + 3999) / 4000)

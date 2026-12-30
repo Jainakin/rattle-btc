@@ -1,0 +1,104 @@
+//! Transaction fees and marginal costs in integer satoshis.
+
+use core::marker::Model;
+use rattle_bitcoin::Amount;
+
+ghost { use Rattle.rattle_bitcoin.specs.Amount as money };
+ghost { use Rattle.rattle_coinselect.specs.Estimate as estimate };
+ghost { use Rattle.rattle_coinselect.specs.Fees as fees };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Weight {
+    wu: u64,
+}
+
+impl Model for Weight {
+    ghost Value = { ℕ };
+    ghost Weight = { λ wu. wu };
+}
+
+impl Weight {
+    pub fn from_wu(wu: u64) -> Self
+        ensures { result ≡ wu }
+    {
+        Self { wu }
+    }
+
+    pub fn to_wu(self) -> u64
+        ensures { result ≡ self }
+    {
+        self.wu
+    }
+
+    pub fn checked_add(self, other: Self) -> Option<Self>
+        ensures { result ≡ estimate.checked (self + other) }
+    {
+        Some(Self::from_wu(self.wu.checked_add(other.wu)?))
+    }
+
+    /// BIP141 virtual bytes, including the last partial vbyte.
+    pub fn vsize(self) -> u64
+        ensures ceiling { result ≡ fees.vsize self }
+        ensures covers { (self ≤ 4 * result) × (4 * result ≤ self + 3) }
+    {
+        ((self.wu as u128 + 3) / 4) as u64
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FeeRate {
+    sat_per_kvb: u64,
+}
+
+impl Model for FeeRate {
+    ghost Value = { ℕ };
+    ghost FeeRate = { λ sat_per_kvb. sat_per_kvb };
+}
+
+impl FeeRate {
+    /// Satoshis per 1,000 virtual bytes. Zero is valid.
+    pub fn from_sat_per_kvb(sat_per_kvb: u64) -> Self
+        ensures { result ≡ sat_per_kvb }
+    {
+        Self { sat_per_kvb }
+    }
+
+    pub fn to_sat_per_kvb(self) -> u64
+        ensures { result ≡ self }
+    {
+        self.sat_per_kvb
+    }
+
+    pub fn from_sat_per_vb(sat_per_vb: u64) -> Option<Self>
+        ensures { result ≡ estimate.checked (sat_per_vb * 1000) }
+    {
+        Some(Self::from_sat_per_kvb(sat_per_vb.checked_mul(1000)?))
+    }
+
+    /// Round up a whole-vbyte charge to a whole satoshi.
+    pub fn fee_vb(self, vbytes: u64) -> Option<Amount>
+        ensures exact { result ≡ fees.vb_fee self vbytes }
+        ensures bounded { money.Bounded result }
+    {
+        let product = self.sat_per_kvb.checked_mul(vbytes)?;
+        Amount::from_sat(product.checked_add(999)? / 1000)
+    }
+
+    /// Price the whole transaction after rounding up its virtual size.
+    pub fn fee(self, weight: Weight) -> Option<Amount>
+        ensures exact { result ≡ fees.vb_fee self (fees.vsize weight) }
+        ensures bounded { money.Bounded result }
+    {
+        self.fee_vb(weight.vsize())
+    }
+
+    /// Price an incremental weight, rounding only the satoshis. Even the
+    /// largest valid fee times 4,000 fits in u64, so overflow is out of range.
+    pub fn fee_wu(self, weight: Weight) -> Option<Amount>
+        ensures exact { result ≡ fees.wu_fee self weight }
+        ensures bounded { money.Bounded result }
+    {
+        let product = self.sat_per_kvb.checked_mul(weight.to_wu())?;
+        Amount::from_sat(product.checked_add(3999)? / 4000)
+    }
+}

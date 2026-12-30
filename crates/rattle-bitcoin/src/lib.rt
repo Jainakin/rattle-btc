@@ -49,7 +49,7 @@ pub use taproot::{tap_tweak_public, tap_tweak_secret, tapbranch_hash, tapleaf_ha
 pub use transaction::{Transaction, TxIn, TxOut};
 pub use sha512::{hmac_sha512, sha512};
 pub use bounded::{read_bytes, write_bytes};
-pub use classify::{ScriptClass, classify_script};
+pub use classify::{ScriptClass, classify_script, classify_witness_program};
 pub use der::{check_der_signature, decode_der, encode_der, valid_der, verify_ecdsa_der};
 pub use digest::{hash160, ripemd160, sha256, sha256d, tagged_hash};
 pub use identifiers::{BlockHash, Txid, Wtxid};

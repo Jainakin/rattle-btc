@@ -1,0 +1,37 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌
+from Rattle.rattle_bitcoin.specs.Amount use check
+from Rattle.rattle_bitcoin.specs.Classify use byte, witness
+from Rattle.rattle_coinselect.specs.Estimate use compact, output, checked
+from Rattle.rattle_coinselect.specs.Fees use vb_fee, wu_fee, vsize
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, ◌||◌
+from std.List use List
+from std.Option use Option, some, none
+
+-- Any framed program, including a nonstandard v0 length, gets the discount.
+abbrev pub spend_size : List ℕ → ℕ
+spend_size xs = elim (witness xs) [ none ↦ 148 | some _ ↦ 67 ]
+
+abbrev pub dust : List ℕ → ℕ → Option ℕ
+dust xs rate =
+    cond (ltb 10000 (length xs) || eqb (byte xs 0) 106) (some 0)
+        (vb_fee rate (output (length xs) / 4 + spend_size xs))
+
+abbrev pub below : ℕ → Option ℕ → Option Bool
+below _ none = none
+below value (some threshold) = some (ltb value threshold)
+
+abbrev pub extra : ℕ → ℕ → Option ℕ
+extra count n = cond (ltb count 18446744073709551615)
+    (checked (output n + 4 * (compact (count + 1) - compact count))) none
+
+abbrev pub total : Option ℕ → Option ℕ → Option ℕ
+total (some create) (some spend) = check (create + spend)
+total _ _ = none
+
+abbrev pub cost : ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+cost count n spend current future = elim (extra count n) [
+  | none ↦ none
+  | some wu ↦ total (vb_fee current (vsize wu)) (wu_fee future spend)
+]

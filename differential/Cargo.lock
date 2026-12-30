@@ -16,6 +16,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdk_coin_select"
+version = "0.4.1"
+source = "git+https://github.com/bitcoindevkit/coin-select?rev=a66cf8244fe4d221d818b2b3929c9107ed0e28d9#a66cf8244fe4d221d818b2b3929c9107ed0e28d9"
+
+[[package]]
 name = "bech32"
 version = "0.11.1"
 source = "git+https://github.com/rust-bitcoin/rust-bech32?rev=9f9e4b198bdca79ff42c91952e94627c6c35e88f#9f9e4b198bdca79ff42c91952e94627c6c35e88f"
@@ -150,6 +155,7 @@ dependencies = [
 name = "rattle-btc-differential"
 version = "0.1.0"
 dependencies = [
+ "bdk_coin_select",
  "bitcoin-consensus-encoding",
  "bitcoin_hashes 1.2.0",
  "psbt-v2",

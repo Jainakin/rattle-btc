@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[dev-dependencies.bdk_coin_select]
+git = "https://github.com/bitcoindevkit/coin-select"
+rev = "a66cf8244fe4d221d818b2b3929c9107ed0e28d9"
+
 [dev-dependencies.bitcoin-consensus-encoding]
 git = "https://github.com/rust-bitcoin/rust-bitcoin"
 rev = "0cfc7908ff7c7c58e9c61c008c09cb2aeedb82cb"

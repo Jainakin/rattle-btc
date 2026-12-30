@@ -1,10 +1,19 @@
-load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rattle//bazel:rules.bzl", "rattle_library", "rattle_test")
 
 rattle_library(
     name = "rattle_coinselect",
-    visibility = ["//crates/rattle-bdk:__pkg__"],
+    visibility = [
+        "//crates/rattle-bdk:__pkg__",
+        "//differential/fees:__pkg__",
+    ],
     deps = [
         "//crates/rattle-bitcoin:rattle_bitcoin",
         "@rattle//library/std",
     ],
+)
+
+rattle_test(
+    name = "fees_test",
+    size = "small",
+    crate = ":rattle_coinselect",
 )

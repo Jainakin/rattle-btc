@@ -1,0 +1,50 @@
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.rattle_coinselect.types use estimate-InputWeight as InputWeight, estimate-TxWeight as TxWeight
+from native.Bool use eqb, leb, ltb
+from std.Bool use cond, not, ◌&&◌
+from std.Option use Option, none, some
+
+abbrev pub compact : ℕ → ℕ
+compact n = cond (ltb n 253) 1 (cond (ltb n 65536) 3 (cond (ltb n 4294967296) 5 9))
+
+abbrev pub checked : ℕ → Option ℕ
+checked n = cond (leb n 18446744073709551615) (some n) none
+
+-- Outpoint and sequence occupy 40 stripped bytes. Witness bytes count once.
+abbrev pub input : ℕ → ℕ → ℕ
+input script witness = 4 * (40 + compact script + script) + witness
+
+abbrev pub output : ℕ → ℕ
+output script = 4 * (8 + compact script + script)
+
+abbrev pub make_input : ℕ → ℕ → Option InputWeight
+make_input script witness =
+    let wu = input script witness in
+    cond (not (eqb witness 1) && leb wu 18446744073709551615)
+      (some (record { wu = wu; has_witness = not (eqb witness 0) })) none
+
+abbrev pub empty : TxWeight
+empty = record { inputs = 0; outputs = 0; legacy = 0; body = 0 }
+
+abbrev pub add_input : TxWeight → InputWeight → Option TxWeight
+add_input tx x =
+    let n = tx.inputs + 1 in
+    let legacy = cond x.has_witness tx.legacy (tx.legacy + 1) in
+    let body = tx.body + x.wu in
+    cond (leb n 18446744073709551615 && leb body 18446744073709551615)
+      (some (record { inputs = n; outputs = tx.outputs; legacy = legacy; body = body })) none
+
+abbrev pub add_output : TxWeight → ℕ → Option TxWeight
+add_output tx script =
+    let n = tx.outputs + 1 in
+    let body = tx.body + output script in
+    cond (leb n 18446744073709551615 && leb body 18446744073709551615)
+      (some (record { inputs = tx.inputs; outputs = n; legacy = tx.legacy; body = body })) none
+
+-- BIP144 adds marker, flag and a zero count for each empty stack only
+-- when at least one input carries a nonempty witness.
+abbrev pub transaction : TxWeight → ℕ
+transaction tx =
+    let base = 8 + compact tx.inputs + compact tx.outputs in
+    let extra = cond (eqb tx.inputs tx.legacy) 0 (2 + tx.legacy) in
+    tx.body + 4 * base + extra
