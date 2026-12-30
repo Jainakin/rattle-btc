@@ -9,5 +9,6 @@ rattle_library(
         "//crates/rattle-coinselect:rattle_coinselect",
         "//crates/rattle-miniscript:rattle_miniscript",
         "//crates/rattle-psbt:rattle_psbt",
+        "@rattle//library/std",
     ],
 )

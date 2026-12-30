@@ -8,9 +8,10 @@ See [PLAN.md](PLAN.md) for milestones and [AGENTS.md](AGENTS.md) for the workflo
 
 ## Crate boundaries
 
-The six library roots declare `#![total]` and expose no functions yet.
-Bazel enforces the dependency graph. Implementation starts after
-checkpoint 1. The [MIT proposal](docs/library-audit.md) awaits approval.
+All six library roots declare `#![total]`. Bazel enforces the dependency
+graph. The [MIT license](LICENSE) covers new project code. Third-party
+materials retain their [own terms](docs/library-audit.md), including the
+[Bitcoin Core notice](vectors/compact-size/COPYING) for test vectors.
 
 | Package and target | Owns | Direct workspace dependencies |
 |---|---|---|
@@ -25,8 +26,10 @@ Each library target sets its own visibility because
 [Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
 Only BDK can import the middle four from another package. BDK itself is
 private. The generated public source file groups do not provide library
-targets. The smoke library and differential binary stay in their own
-packages. Rust and Core run as separate processes outside the proofs.
+targets. All six crates use the same pinned Rattle standard library because
+the Bitcoin API exposes its types. The differential binary can import
+Bitcoin directly. It exchanges bytes with Rust over pipes. Rust and Core
+run as separate processes outside the proofs.
 
 ## Pinned toolchain
 
@@ -65,16 +68,30 @@ read-only repository access and publishes no packages.
 3. [The full gates](scripts/gates.py) run `bazel build //...` and `bazel test //...`.
    [The byte library](smoke/byte) proves that `echo` returns its input for every
    byte. `//smoke/byte:byte_test` checks 0, 42 and 255.
-4. [The Rust test](differential/tests/compact_size.rs) runs the proved
-   [Rattle binary](differential/src/main.rt) and checks its stdout against
-   rust-bitcoin and [Core's encoding of 253](vectors/README.md), `fd fd 00`.
-   The Rust oracle also checks 252 and three rejection cases. Cargo uses
-   the [locked revisions](differential/Cargo.lock) with incremental
-   compilation off.
+4. [Rust differential tests](differential/tests/compact_size.rs) run the
+   [Rattle binary](differential/src/main.rt) on [Core fixtures](vectors/README.md),
+   generated integers and malformed byte strings. They check the full output
+   and distinguish a rejected input from an I/O error or a crash. Cargo uses
+   the [locked revisions](differential/Cargo.lock) with incremental compilation
+   off. See the [dependency review](tasks/M0.T02.md#dependency-review) for
+   the Core archive digest, Rust source commit and trust assumptions.
 
-AnTT proves the three-byte CompactSize encoding for 253 through 65535. The
-process comparison tests one value. See the [dependency review](tasks/M0.T02.md#dependency-review)
-for the Core archive digest, Rust source commit and trust assumptions.
+## Consensus serialization
+
+[The Bitcoin library](crates/rattle-bitcoin/src/lib.rt) decodes exactly one
+field. A missing byte, extra byte or wider-than-necessary CompactSize returns
+`None`. Use `decode_compact_size` for a full `u64` and `decode_size` for
+a length subject to Core's 32 MiB limit. Check the space remaining in the
+actual buffer with [`read_bytes` or `write_bytes`](crates/rattle-bitcoin/src/bounded.rt).
+These operations borrow or copy a raw field without a length prefix.
+A failed write leaves the buffer unchanged.
+
+The [AnTT model](crates/rattle-bitcoin/specs/Lib.antt) defines the wire
+format for CompactSize and little-endian `u16`, `u32` and `u64`. The encoder
+contracts require decoding their output to return the input. The decoder
+contracts require every accepted slice to equal the encoding of its value.
+That gives one canonical encoding per value. The process protocol and the
+external oracles have test coverage only.
 
 The test runner uses Rattle's standard library. Upstream excludes parts of
 `core`, `alloc` and `std` from their crate proofs. The compiler

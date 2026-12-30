@@ -1,0 +1,35 @@
+use crate::{decode_compact_size, decode_size, encode_compact_size};
+
+#[test]
+fn compact_size_boundary() -> u8 {
+    if encode_compact_size(253).as_slice() != &[253, 253, 0] {
+        return 1;
+    }
+    if !matches!(decode_compact_size(&[253, 253, 0]), Some(253)) {
+        return 2;
+    }
+    if decode_compact_size(&[253, 252, 0]).is_some() {
+        return 3;
+    }
+    if decode_compact_size(&[253, 253]).is_some() {
+        return 4;
+    }
+    if decode_compact_size(&[253, 253, 0, 0]).is_some() {
+        return 5;
+    }
+    0
+}
+
+#[test]
+fn compact_size_range_check() -> u8 {
+    if !matches!(decode_size(&[254, 0, 0, 0, 2]), Some(33554432)) {
+        return 1;
+    }
+    if decode_size(&[254, 1, 0, 0, 2]).is_some() {
+        return 2;
+    }
+    if !matches!(decode_compact_size(&[254, 1, 0, 0, 2]), Some(33554433)) {
+        return 3;
+    }
+    0
+}

@@ -3,5 +3,8 @@ load("@rattle//bazel:rules.bzl", "rattle_library")
 rattle_library(
     name = "rattle_chain",
     visibility = ["//crates/rattle-bdk:__pkg__"],
-    deps = ["//crates/rattle-bitcoin:rattle_bitcoin"],
+    deps = [
+        "//crates/rattle-bitcoin:rattle_bitcoin",
+        "@rattle//library/std",
+    ],
 )

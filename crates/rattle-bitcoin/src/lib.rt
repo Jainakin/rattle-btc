@@ -1,1 +1,108 @@
 #![total]
+
+mod bounded;
+pub use bounded::{read_bytes, write_bytes};
+
+#[cfg(test)]
+mod tests;
+
+ghost { from Rattle.core.specs.Numbers.Bits use little_endian };
+
+macro_rules! fixed_width {
+    ($word:ident, $width:literal, $encode:ident, $decode:ident) => {
+        pub fn $encode(value: $word) -> [u8; $width]
+            ensures bytes { result ≡ little_endian $width value }
+            ensures round_trip { specs.fixed $width result ≡ Some value }
+        {
+            value.to_le_bytes()
+        }
+
+        pub fn $decode(bytes: &[u8]) -> Option<$word>
+            ensures exact { result ≡ specs.fixed $width bytes.now }
+            ensures canonical { elim result [ Some n ↦ bytes.now ≡ little_endian $width n | None ↦ ⊤ ] }
+        {
+            Some($word::from_le_bytes(*bytes.as_array::<$width>()?))
+        }
+    };
+}
+
+fixed_width!(u16, 2, encode_u16, decode_u16);
+fixed_width!(u32, 4, encode_u32, decode_u32);
+fixed_width!(u64, 8, encode_u64, decode_u64);
+
+fn tagged(tag: u8, body: &[u8]) -> Vec<u8>
+    ensures { result ≡ tag ∷ body.now }
+{
+    let mut bytes = Vec::new();
+    bytes.push(tag);
+    bytes.extend_from_bytes(body);
+    bytes
+}
+
+pub fn encode_compact_size(value: u64) -> Vec<u8>
+    ensures canonical { result ≡ specs.encode value }
+    ensures bounded { (1 ≤ length result) × (length result ≤ 9) }
+    ensures round_trip { specs.decode result ≡ Some value }
+{
+    if value < 253 {
+        return Vec::from([value as u8]);
+    }
+    if value <= 65535 {
+        return tagged(253, &encode_u16(value as u16));
+    }
+    if value <= 4294967295 {
+        return tagged(254, &encode_u32(value as u32));
+    }
+    tagged(255, &encode_u64(value))
+}
+
+/// Decode exactly one integer, including values above Core's size limit.
+pub fn decode_compact_size(bytes: &[u8]) -> Option<u64>
+    ensures exact { result ≡ specs.decode bytes.now }
+    ensures canonical { elim result [ Some n ↦ bytes.now ≡ specs.encode n | None ↦ ⊤ ] }
+{
+    let (first, body) = bytes.split_first()?;
+    let tag = *first;
+    if tag < 253 {
+        if !body.is_empty() {
+            return None;
+        }
+        return Some(tag as u64);
+    }
+    if tag == 253 {
+        let n = decode_u16(body)?;
+        if n < 253 {
+            return None;
+        }
+        return Some(n as u64);
+    }
+    if tag == 254 {
+        let n = decode_u32(body)?;
+        if n < 65536 {
+            return None;
+        }
+        return Some(n as u64);
+    }
+    let n = decode_u64(body)?;
+    if n < 4294967296 {
+        return None;
+    }
+    Some(n)
+}
+
+/// Apply Bitcoin Core's default ReadCompactSize range check to a length.
+pub fn decode_size(bytes: &[u8]) -> Option<usize>
+    ensures {
+        result ≡ elim (specs.decode bytes.now) [
+          | None ↦ None
+          | Some n ↦ cond (leb n 33554432) (Some n) None
+        ]
+    }
+    ensures bounded { elim result [ Some n ↦ n ≤ 33554432 | None ↦ ⊤ ] }
+{
+    let n = decode_compact_size(bytes)?;
+    if n > 33554432 {
+        return None;
+    }
+    Some(n as usize)
+}
