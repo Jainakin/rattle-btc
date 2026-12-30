@@ -1,7 +1,7 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌
 from Rattle.rattle_miniscript.types use Form, Item, Kind
 from native.Bool use leb
-from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, ◌&&◌, ◌||◌
 from std.List use List, [], foldl, ◌∷◌
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
@@ -36,7 +36,7 @@ origin Form.End = Kind.End
 -- A plan selects a constructor for every policy operation. Operands
 -- come directly from the policy, never from a planner-supplied string.
 abbrev pub Linked : List Item → List Form → Type 0
-Linked [] [] = ⊤
+Linked [] [] = Unit {0}
 Linked [] (_ ∷ _) = ⊥
 Linked (_ ∷ _) [] = ⊥
 Linked (i ∷ items) (f ∷ plan) = (origin f ≡ i.kind) × Linked items plan

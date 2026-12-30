@@ -10,6 +10,7 @@ mod syntax;
 mod typing;
 
 ghost { use Rattle.rattle_miniscript.specs.Program as program };
+ghost { use Rattle.rattle_miniscript.specs.Budget as limits };
 
 /// BIP 379 specifies SegWit v0 and Tap. Legacy uses the pre-SegWit
 /// key forms and does not have consensus MINIMALIF.
@@ -188,8 +189,7 @@ impl Compilation {
         ensures {
             elim result [
               | Some b ↦ (b.0 ≡ self.now.arguments + 1)
-                  × (b.1 ≡ 1 + 74 * self.now.arguments
-                      + cond (ltb self.now.script_size 253) 1 3 + self.now.script_size)
+                  × (b.1 ≡ limits.witness self.now.script_size self.now.arguments)
               | None ↦ ⊤
             ]
         }
