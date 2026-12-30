@@ -1,3 +1,4 @@
+use crate::witness::{choose, missing, ready, unsafe_path};
 use crate::{Base, Context, Ty, parse, print};
 
 fn checks(ctx: Context, input: &[u8], expected: Ty) -> bool {
@@ -52,7 +53,6 @@ fn signed_policy_paths() -> u8 {
 
 #[test]
 fn unsigned_competitors() -> u8 {
-    use crate::witness::{choose, missing, ready, unsafe_path};
     let open = ready(false, Vec::new());
     let signed = ready(true, Vec::new());
     if !choose(true, &open, &missing()).usable { return 1; }
