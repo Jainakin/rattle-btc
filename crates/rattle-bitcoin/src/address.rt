@@ -56,6 +56,9 @@ impl Network {
         if self.is_mainnet() {
             return tag == 1 || tag == 3;
         }
+        if self.is_regtest() {
+            return tag == 2 || tag == 5;
+        }
         tag == 2 || tag == 4
     }
 }

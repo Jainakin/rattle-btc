@@ -105,7 +105,7 @@ pub fn mnemonic_entropy(phrase: &[u8]) -> Option<Vec<u8>>
     let (raw, _) = bits.as_slice().split_at(bits.len() / 33 * 32);
     let mut entropy = Vec::new();
     for group in raw.as_chunks::<8>().0 {
-        entropy.push(pack(group) as u8);
+        entropy.push(u8::try_from(pack(group)).ok()?);
     }
     if mnemonic_from_entropy(entropy.as_slice())?.as_slice() != phrase {
         return None;

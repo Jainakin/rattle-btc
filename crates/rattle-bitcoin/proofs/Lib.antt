@@ -1,3 +1,4 @@
+pub mod Bech32
 pub mod Sha
 pub mod Ripe
 pub mod Outpoint

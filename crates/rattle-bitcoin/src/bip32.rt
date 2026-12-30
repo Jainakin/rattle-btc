@@ -49,7 +49,9 @@ fn padded(secret: [u8; 32]) -> [u8; 33]
     ensures { result ≡ 0 ∷ secret }
 {
     let mut material = [0; 33];
-    material.as_mut_slice().split_at_mut(1).1.copy_from_slice(&secret);
+    let (prefix, key) = material.as_mut_slice().split_at_mut(1);
+    prefix.copy_from_slice(&[0]);
+    key.copy_from_slice(&secret);
     material
 }
 
