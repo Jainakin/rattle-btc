@@ -101,7 +101,7 @@ fn bip143_digest_key_and_flag() {
         let mut request = unhex(fields[2]);
         request.extend(unhex(fields[3]));
         // The caller already computed the digest. Check the trailing byte separately.
-        let signed = encode(&unhex(fields[4]), 1);
+        let signed = encode(&unhex(fields[4]), flag);
         request.push(flag);
         request.extend(&signed);
         common::compare(DER, b'K', &request, Some(&[1]));
