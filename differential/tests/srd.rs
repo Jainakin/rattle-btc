@@ -254,7 +254,8 @@ fn reject_malformed_requests_even_after_a_fundable_candidate() {
         Coin::new(2, MONEY, 0, 0),
         Coin::new(3, 1, 1000000, 0),
     ] {
-        reject(&[a, bad], &pay, &script);
+        // Seed 42 draws index 1 first. Coin a alone covers the payment and fee.
+        reject(&[bad, a], &pay, &script);
     }
     reject(&[a], &[], &script);
     reject(&[a], &[(MONEY, 34), (1, 0)], &script);

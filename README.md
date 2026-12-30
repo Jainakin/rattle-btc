@@ -360,8 +360,10 @@ A required input must be eligible, even when another input already
 covers the payments. A conflict returns `InvalidRequest`.
 
 - For ordinary funding, the selector takes required inputs first and
-  adds eligible inputs in caller order until funded. An optional input
-  must contribute more than the increase in fees.
+  adds eligible inputs in caller order until funded. When payments and
+  the minimum fee both total zero, a zero-value optional input can
+  satisfy the requirement for at least one input. Otherwise, an optional
+  input must contribute more than the increase in fees.
 - Set `drain_all` to spend every eligible input. The payment list can
   then be empty. The remaining value must fund a positive non-dust
   output to your script. Retrieve that output from `Draw.change`.
