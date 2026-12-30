@@ -1,8 +1,17 @@
 use crate::{Txid, decode_u32, encode_u32};
 
 ghost { use Rattle.rattle_bitcoin.specs.Outpoint as wire };
-ghost { from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp };
-ghost { from native.List use replicate };
+
+fn all_zero(bytes: &[u8]) -> bool
+    ensures { result ≡ wire.all_zero bytes.now }
+{
+    for byte in bytes {
+        if *byte != 0 {
+            return false;
+        }
+    }
+    true
+}
 
 /// The transaction and output index referenced by an input.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,12 +41,9 @@ impl OutPoint {
 
     /// The sentinel used by the input of a coinbase transaction.
     pub fn is_null(self) -> bool
-        ensures {
-            result ≡ (eqb self.vout 4294967295
-                && list_eq (λ x y. is_eq (nat_cmp x y)) self.txid.bytes (replicate 32 0))
-        }
+        ensures { result ≡ (eqb self.vout 4294967295 && wire.all_zero self.txid.bytes) }
     {
-        self.vout == u32::MAX && self.txid.to_internal() == [0; 32]
+        self.vout == u32::MAX && all_zero(&self.txid.to_internal())
     }
 
     pub fn encode(self) -> [u8; 36]

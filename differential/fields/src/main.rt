@@ -43,7 +43,7 @@ fn finality(bytes: &[u8]) -> Option<bool> {
     for word in words {
         sequences.push(Sequence::from_consensus(u32::from_be_bytes(*word)));
     }
-    Some(AbsoluteLockTime::from_consensus(lock).is_final(candidate, &sequences))
+    Some(AbsoluteLockTime::from_consensus(lock).is_final(candidate, sequences.as_slice()))
 }
 
 fn cltv(bytes: &[u8]) -> Option<bool> {

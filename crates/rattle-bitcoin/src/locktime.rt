@@ -167,7 +167,7 @@ impl AbsoluteLockTime {
         ensures finality { result ≡ locks.final self candidate.height candidate.previous_mtp sequences.now }
     {
         let limit = if self.is_time() { candidate.previous_mtp } else { candidate.height };
-        self.raw == 0 || self.raw <= limit || all_final(sequences)
+        self.raw == 0 || self.raw < limit || all_final(sequences)
     }
 
     /// BIP65 after ScriptNum decoding. Only the current input's sequence

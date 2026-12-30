@@ -3,9 +3,13 @@ from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
 from Rattle.rattle_bitcoin.types use outpoint-OutPoint as OutPoint
 from native.Bool use eqb
 from native.List use drop, length, take
-from std.Bool use cond
-from std.List use List, ◌++◌
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use Option, none, some
+
+abbrev pub all_zero : List ℕ → Bool
+all_zero [] = true
+all_zero (b ∷ rest) = eqb b 0 && all_zero rest
 
 abbrev pub encode : OutPoint → List ℕ
 encode point = point.txid.bytes ++ little_endian 4 point.vout
