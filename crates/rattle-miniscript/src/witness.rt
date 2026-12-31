@@ -222,11 +222,12 @@ fn retain(paths: &[Path], p: &Path) -> Vec<Path>
     let mut found = false;
     for path in paths {
         if path.items.len() == p.items.len() {
-            out.push(choose(false, path, p));
+            // A cheaper newcomer keeps its position after earlier paths.
+            // Replacing in place would change the winner of a later tie.
+            if size(p.items.as_slice()) < size(path.items.as_slice()) { continue; }
             found = true;
-        } else {
-            out.push(copy_value(path));
         }
+        out.push(copy_value(path));
     }
     if !found { out.push(copy_value(p)); }
     out

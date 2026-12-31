@@ -116,7 +116,9 @@ single p = record { best = p; paths = [ p ] }
 abbrev pub retain : List Path → Path → List Path → Bool → List Path
 retain [] p out found = cond found out (out ++ [ p ])
 retain (x ∷ xs) p out found = cond (eqb (length x.items) (length p.items))
-    (retain xs p (out ++ [ choose false x p ]) true)
+    (cond (ltb (size p.items) (size x.items))
+        (retain xs p out found)
+        (retain xs p (out ++ [ x ]) true))
     (retain xs p (out ++ [ x ]) found)
 
 abbrev pub offer : Bool → Cell → Path → Cell
