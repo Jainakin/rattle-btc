@@ -62,3 +62,24 @@ fn unsigned_competitors() -> u8 {
     if !choose(true, &unsafe_path(true), &signed).usable { return 5; }
     0
 }
+
+#[test]
+fn canonical_witness() -> u8 {
+    let spend = crate::Spend {
+        version: 2, lock_time: 100, sequence: 100, sighash: 1, digest: [0; 32],
+    };
+    let Some(m) = parse(Context::SegwitV0, b"thresh(1,l:1,a:0)") else { return 1; };
+    let Some(w) = m.satisfy(spend, &[]) else { return 2; };
+    let items = w.items();
+    if items.len() != 1 || !items[0].is_empty() { return 3; }
+    if m.verify(spend, items, true).is_none() || m.verify(spend, items, false).is_some() {
+        return 4;
+    }
+    let Some(other) = m.dissatisfy(spend, &[]) else { return 5; };
+    let args = other.items();
+    if args.len() != 1 || args[0].as_slice() != &[1] { return 6; }
+    if m.verify(spend, args, false).is_none() { return 7; }
+    let Some(lock) = parse(Context::SegwitV0, b"after(100)") else { return 8; };
+    if lock.satisfy(spend, &[]).is_some() { return 9; }
+    0
+}

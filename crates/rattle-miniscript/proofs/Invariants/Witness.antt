@@ -25,7 +25,7 @@ witness-advance = record {
 
 abbrev pub witness-close : given.witness-close-given
 witness-close = record {
-    loop-item = λ now. w.others now.strict now.item-iterator now.left now.no
+    loop-item = λ now. w.others now.strict now.item-iterator now.left now.rejected
         ≡ w.others now.strict now.others.now now.k now.zero.now;
 }
 

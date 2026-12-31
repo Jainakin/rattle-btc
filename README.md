@@ -31,7 +31,8 @@ Only BDK can import Chain from another package. BDK and
 [`//differential/psbt`](differential/psbt/BUILD.bazel) import `rattle_psbt`
 directly. BDK, [`//differential/fees`](differential/fees/BUILD.bazel)
 and [`//differential/coinselect`](differential/coinselect/BUILD.bazel)
-can import `rattle_coinselect`. The selection binary also uses `rattle_bitcoin`.
+can import `rattle_coinselect`. The selection and Miniscript
+binaries also use `rattle_bitcoin`.
 BDK itself is private. The generated public source file groups do not
 provide library targets.
 
@@ -426,6 +427,29 @@ For P2WSH, `p2wsh_witness_bound()` includes the script in the wire item
 count and weight. It allows up to 73 bytes per argument. The
 [100-item policy limit](tasks/M4.T02.md#p2wsh-standardness-boundary)
 counts only satisfaction arguments. Rust 13.2.0 counts the script there too.
+
+## Miniscript witnesses
+
+Pass a B fragment, a `Spend` and a slice of available signatures and
+preimages to [`satisfy` or `dissatisfy`](crates/rattle-miniscript/src/witness.rt).
+The caller computes one message digest for this input, script and sighash
+flag. Supply the transaction version, lock time and input sequence as raw
+consensus values. Use low-S DER signatures with a flag byte or Taproot
+signatures with the default flag omitted. Preimages must be 32 bytes.
+
+`Witness::items()` returns the arguments from bottom to top. For example,
+`and_v(v:sha256(H),pk(A))` places A's signature below the preimage of H.
+The caller adds the witness script and any control block. To check the
+arguments alone, call `verify(spend, items, true)` for a satisfaction or
+pass `false` for a dissatisfaction. Verification rebuilds a canonical
+stack using only those arguments and requires an exact match.
+
+A false hash witness is replaceable. The solver can produce one on request
+but excludes it from a non-malleable spend. It rejects repeated keys and
+requires a signature when the script contains a timelock. Callers must
+check descriptor sanity, resource limits, chain maturity and transaction
+binding separately. See [M4.T03](tasks/M4.T03.md) for the proof assumptions
+and the Rust and Core comparisons.
 
 ## Proof limits
 

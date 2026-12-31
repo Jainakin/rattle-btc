@@ -92,14 +92,14 @@ fn discard(strict: bool, path: &Path) -> Path
     if strict && path.possible { unsafe_path(path.signed) } else { missing() }
 }
 
-fn nonzero(strict: bool, no: &Path) -> Path
-    ensures { result ≡ w.nonzero strict no.now }
+fn nonzero(strict: bool, rejected: &Path) -> Path
+    ensures { result ≡ w.nonzero strict rejected.now }
 {
-    if no.usable {
-        let Some(item) = no.items.as_slice().last() else { return missing(); };
+    if rejected.usable {
+        let Some(item) = rejected.items.as_slice().last() else { return missing(); };
         if item.is_empty() { return missing(); }
     }
-    discard(strict, no)
+    discard(strict, rejected)
 }
 
 fn wrap(strict: bool, kind: Unary, x: &Solutions) -> Solutions
@@ -120,12 +120,12 @@ fn wrap(strict: bool, kind: Unary, x: &Solutions) -> Solutions
 fn both(strict: bool, x: &Solutions, y: &Solutions) -> Solutions
     ensures { result ≡ w.both strict x.now y.now }
 {
-    let no = concat(&y.dsat, &x.dsat);
+    let rejected = concat(&y.dsat, &x.dsat);
     let first = discard(strict, &concat(&y.sat, &x.dsat));
     let second = discard(strict, &concat(&y.dsat, &x.sat));
     Solutions {
         sat: concat(&y.sat, &x.sat),
-        dsat: choose(strict, &choose(strict, &no, &first), &second),
+        dsat: choose(strict, &choose(strict, &rejected, &first), &second),
     }
 }
 
@@ -185,9 +185,9 @@ fn row(pair: &Solutions) -> Vec<Path>
 fn read(cells: &[Path]) -> Option<Solutions>
     ensures { result ≡ w.read cells.now }
 {
-    let no = cells.get(0)?;
-    let yes = cells.get(1)?;
-    Some(Solutions { sat: copy_value(yes), dsat: copy_value(no) })
+    let rejected = cells.get(0)?;
+    let accepted = cells.get(1)?;
+    Some(Solutions { sat: copy_value(accepted), dsat: copy_value(rejected) })
 }
 
 fn advance(strict: bool, cells: &[Path], child: &Solutions) -> Vec<Path>
@@ -196,9 +196,9 @@ fn advance(strict: bool, cells: &[Path], child: &Solutions) -> Vec<Path>
     let mut previous = missing();
     let mut out = Vec::new();
     for current in cells {
-        let no = concat(&child.dsat, current);
-        let yes = concat(&child.sat, &previous);
-        out.push(choose(strict, &no, &yes));
+        let rejected = concat(&child.dsat, current);
+        let accepted = concat(&child.sat, &previous);
+        out.push(choose(strict, &rejected, &accepted));
         previous = copy_value(current);
     }
     out.push(concat(&child.sat, &previous));
@@ -211,14 +211,14 @@ fn close(strict: bool, cells: &[Path], k: usize) -> Option<Solutions>
     ensures { result ≡ w.close strict cells.now k }
 {
     let (zero, others) = cells.split_first()?;
-    let yes = cells.get(k)?;
-    let mut no = copy_value(zero);
+    let accepted = cells.get(k)?;
+    let mut rejected = copy_value(zero);
     let mut left = k;
     for item in others {
-        if left != 1 { no = choose(strict, &no, &discard(strict, item)); }
+        if left != 1 { rejected = choose(strict, &rejected, &discard(strict, item)); }
         if left > 0 { left -= 1; }
     }
-    Some(Solutions { sat: copy_value(yes), dsat: no })
+    Some(Solutions { sat: copy_value(accepted), dsat: rejected })
 }
 
 fn combine(strict: bool, kind: Binary, x: &[Path], y: &[Path]) -> Option<Vec<Path>>

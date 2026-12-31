@@ -63,7 +63,7 @@ nonzero strict p = cond p.usable
     ]) (discard strict p)
 
 abbrev pub pair : Path → Path → Solutions
-pair yes no = record { sat = yes; dsat = no }
+pair positive negative = record { sat = positive; dsat = negative }
 
 abbrev pub zero : Path
 zero = ready false [ [] ]
@@ -108,9 +108,9 @@ row x = [ x.dsat, x.sat ]
 abbrev pub read : Row → Option Solutions
 read r = elim (get_elem? r 0) [
     | none ↦ none
-    | some no ↦ elim (get_elem? r 1) [
+    | some negative ↦ elim (get_elem? r 1) [
         | none ↦ none
-        | some yes ↦ some (pair yes no)
+        | some positive ↦ some (pair positive negative)
     ]
 ]
 
@@ -122,15 +122,15 @@ advance s x (p ∷ ps) prev acc =
     advance s x ps p (acc ++ [ choose s (join x.dsat p) (join x.sat prev) ])
 
 abbrev pub others : Bool → Row → ℕ → Path → Path
-others _ [] _ no = no
-others s (p ∷ ps) k no =
-    others s ps (k - 1) (cond (eqb k 1) no (choose s no (discard s p)))
+others _ [] _ negative = negative
+others s (p ∷ ps) k negative =
+    others s ps (k - 1) (cond (eqb k 1) negative (choose s negative (discard s p)))
 
 abbrev pub close : Bool → Row → ℕ → Option Solutions
 close _ [] _ = none
 close s (zero ∷ rest) k = elim (get_elem? (zero ∷ rest) k) [
     | none ↦ none
-    | some yes ↦ some (pair yes (others s rest k zero))
+    | some positive ↦ some (pair positive (others s rest k zero))
 ]
 
 abbrev pub Rows : Type 0
