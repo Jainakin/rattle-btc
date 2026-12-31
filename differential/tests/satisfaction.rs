@@ -523,6 +523,24 @@ fn threshold_cost_uses_the_complete_item_count() {
 }
 
 #[test]
+fn cheaper_replacement_keeps_its_own_tie_position() {
+    let keys = tap_keys(5);
+    let expr = format!(
+        "thresh(1,multi_a(2,{},{}),altv:pk({}),s:pk({}),s:pk({}))",
+        keys[0], keys[1], keys[2], keys[3], keys[4]
+    );
+    // K4 supersedes the two-signature choice of equal item count.
+    // K3 is earlier than K4 and costs exactly as much after K5.
+    let a = TAP.sign(3);
+    let b = TAP.sign(4);
+    let fourth = TAP.sat(&expr, std::slice::from_ref(&b));
+    let best = TAP.sat(&expr, &[TAP.sign(1), TAP.sign(2), a.clone(), b]);
+    assert_eq!((fourth.len(), serialize(&fourth).len()), (5, 71));
+    assert_eq!((best.len(), serialize(&best).len()), (6, 71));
+    assert!(best.contains(&a));
+}
+
+#[test]
 fn unsigned_ambiguity_and_reused_keys() {
     WSH.unavailable("or_i(1,1)", &[]);
     WSH.unavailable("thresh(1,l:1,au:1)", &[]);
