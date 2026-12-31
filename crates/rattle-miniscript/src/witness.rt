@@ -1,5 +1,5 @@
 //! BIP 379 witness alternatives in bottom-to-top stack order.
-use crate::{Base, Binary, Context, Fact, Leaf, Miniscript, Op, Path, Solutions, Spend, Token, Unary, Witness, atoms, evidence, same_bytes};
+use crate::{Base, Binary, Cell, Context, Fact, Leaf, Miniscript, Op, Path, Solutions, Spend, Token, Unary, Witness, atoms, evidence, same_bytes};
 use std::clone::ExactClone;
 
 ghost { use Rattle.rattle_miniscript.specs.Witness as w };
@@ -176,18 +176,18 @@ fn andor(strict: bool, x: &Solutions, y: &Solutions, z: &Solutions) -> Solutions
 
 // Ordinary rows hold false then true. A pending threshold saves the
 // all-false stack before the cells for counts zero through n.
-fn row(pair: &Solutions) -> Vec<Path>
+fn row(pair: &Solutions) -> Vec<Cell>
     ensures { result ≡ w.row pair.now }
 {
-    Vec::from([copy_value(&pair.dsat), copy_value(&pair.sat)])
+    Vec::from([single(&pair.dsat), single(&pair.sat)])
 }
 
-fn read(cells: &[Path]) -> Option<Solutions>
+fn read(cells: &[Cell]) -> Option<Solutions>
     ensures { result ≡ w.read cells.now }
 {
     let (rejected, tail) = cells.split_first()?;
     let (accepted, _) = tail.split_first()?;
-    Some(Solutions { sat: copy_value(accepted), dsat: copy_value(rejected) })
+    Some(Solutions { sat: copy_value(&accepted.best), dsat: copy_value(&rejected.best) })
 }
 
 // In a strict k-of-n spend every possible unsigned child must be
@@ -205,51 +205,101 @@ fn skip(strict: bool, child: &Solutions) -> Path
     copy_value(&child.dsat)
 }
 
-fn wrapped(strict: bool, kind: Unary, child: &Solutions) -> Vec<Path>
+// A common suffix can push a partial witness across a CompactSize
+// boundary. Compare stacks of equal item count while extending a row.
+// Keep one signed candidate per count, plus the current best for use
+// when the threshold closes. An unsafe or unsigned result is definitive.
+fn single(p: &Path) -> Cell
+    ensures { result ≡ w.single p.now }
+{
+    Cell { best: copy_value(p), paths: Vec::from([copy_value(p)]) }
+}
+
+fn retain(paths: &[Path], p: &Path) -> Vec<Path>
+    ensures { result ≡ w.retain paths.now p.now [] false }
+{
+    let mut out = Vec::new();
+    let mut found = false;
+    for path in paths {
+        if path.items.len() == p.items.len() {
+            out.push(choose(false, path, p));
+            found = true;
+        } else {
+            out.push(copy_value(path));
+        }
+    }
+    if !found { out.push(copy_value(p)); }
+    out
+}
+
+fn offer(strict: bool, cell: &Cell, p: &Path) -> Cell
+    ensures { result ≡ w.offer strict cell.now p.now }
+{
+    let best = choose(strict, &cell.best, p);
+    if !best.usable || !best.signed { return single(&best); }
+    if !p.usable { return copy_value(cell); }
+    if !cell.best.usable { return single(&best); }
+    Cell { best, paths: retain(cell.paths.as_slice(), p) }
+}
+
+fn extend_paths(strict: bool, arg: &Path, source: &Cell, mut acc: Cell) -> Cell
+    ensures { result ≡ w.add_paths strict arg.now source.now.paths acc }
+{
+    for path in source.paths.as_slice() {
+        acc = offer(strict, &acc, &concat(arg, path));
+    }
+    acc
+}
+
+fn merge(strict: bool, child: &Solutions, current: &Cell, previous: &Cell) -> Cell
+    ensures { result ≡ w.merge strict child.now current.now previous.now }
+{
+    let no = extend_paths(strict, &skip(strict, child), current, single(&missing()));
+    extend_paths(strict, &child.sat, previous, no)
+}
+
+fn wrapped(strict: bool, kind: Unary, child: &Solutions) -> Vec<Cell>
     ensures { result ≡ w.wrapped strict kind child.now }
 {
     if let Unary::ThreshStart = kind {
-        return Vec::from([copy_value(&child.dsat), skip(strict, child), copy_value(&child.sat)]);
+        return Vec::from([single(&child.dsat), single(&skip(strict, child)), single(&child.sat)]);
     }
     row(&wrap(strict, kind, child))
 }
 
-fn advance(strict: bool, cells: &[Path], child: &Solutions) -> Option<Vec<Path>>
+fn advance(strict: bool, cells: &[Cell], child: &Solutions) -> Option<Vec<Cell>>
     ensures { result ≡ w.extend strict child.now cells.now }
 {
     let (all_false, counts) = cells.split_first()?;
-    let mut previous = missing();
-    let mut out = Vec::from([concat(&child.dsat, all_false)]);
-    let bypass = skip(strict, child);
+    let mut previous = single(&missing());
+    let mut out = Vec::from([single(&concat(&child.dsat, &all_false.best))]);
     for current in counts {
-        let rejected = concat(&bypass, current);
-        let accepted = concat(&child.sat, &previous);
-        out.push(choose(strict, &rejected, &accepted));
+        out.push(merge(strict, child, current, &previous));
         previous = copy_value(current);
     }
-    out.push(concat(&child.sat, &previous));
+    out.push(extend_paths(strict, &child.sat, &previous, single(&missing())));
     Some(out)
 }
 
 // Only zero successes give a canonical dissatisfaction. Other counts
 // except k still contribute possible noncanonical alternatives.
-fn close(strict: bool, cells: &[Path], k: usize) -> Option<Solutions>
+fn close(strict: bool, cells: &[Cell], k: usize) -> Option<Solutions>
     ensures { result ≡ w.close strict cells.now k }
 {
     let (zero, counts) = cells.split_first()?;
     let (_, others) = counts.split_first()?;
     if k >= counts.len() { return None; }
     let accepted = &counts[k];
-    let mut rejected = copy_value(zero);
+    let mut rejected = copy_value(&zero.best);
     let mut left = k;
     for item in others {
-        if left != 1 { rejected = choose(strict, &rejected, &discard(strict, item)); }
+        if left != 1 { rejected = choose(strict, &rejected, &discard(strict, &item.best)); }
         if left > 0 { left -= 1; }
     }
-    Some(Solutions { sat: copy_value(accepted), dsat: rejected })
+    Some(Solutions { sat: copy_value(&accepted.best), dsat: rejected })
 }
 
-fn combine(strict: bool, kind: Binary, x: &[Path], y: &[Path]) -> Option<Vec<Path>>
+fn combine(strict: bool, kind: Binary, x: &[Cell], y: &[Cell]) -> Option<Vec<Cell>>
     ensures { result ≡ w.combine strict kind x.now y.now }
 {
     let right = read(y)?;
@@ -259,7 +309,7 @@ fn combine(strict: bool, kind: Binary, x: &[Path], y: &[Path]) -> Option<Vec<Pat
     Some(row(&branch(strict, kind, &read(x)?, &right)))
 }
 
-fn apply(strict: bool, op: Op, rows: &mut Vec<Vec<Path>>) -> Option<()>
+fn apply(strict: bool, op: Op, rows: &mut Vec<Vec<Cell>>) -> Option<()>
     ensures {
         elim result [
           | Some _ ↦ w.step strict op rows.old ≡ Some rows.new

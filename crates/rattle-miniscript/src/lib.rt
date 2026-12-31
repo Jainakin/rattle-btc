@@ -232,6 +232,12 @@ struct Path {
 }
 
 #[derive(Clone, Drop)]
+struct Cell {
+    best: Path,
+    paths: Vec<Path>,
+}
+
+#[derive(Clone, Drop)]
 struct Solutions {
     sat: Path,
     dsat: Path,

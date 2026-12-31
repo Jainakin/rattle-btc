@@ -1,5 +1,5 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
-from Rattle.rattle_miniscript.types use Path, Solutions, Unary, Binary, Op, Token, Leaf, Witness, Miniscript, Base, Context, Fact
+from Rattle.rattle_miniscript.types use Path, Cell, Solutions, Unary, Binary, Op, Token, Leaf, Witness, Miniscript, Base, Context, Fact
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
@@ -103,39 +103,66 @@ andor s x y z = pair (choose s (join y.sat x.sat) (join z.sat x.dsat))
     (choose s (join z.dsat x.dsat) (discard s (join y.dsat x.sat)))
 
 abbrev pub Row : Type 0
-Row = List Path
-
-abbrev pub row : Solutions → Row
-row x = [ x.dsat, x.sat ]
-
-abbrev pub read : Row → Option Solutions
-read [] = none
-read (_ ∷ []) = none
-read (negative ∷ positive ∷ _) = some (pair positive negative)
+Row = List Cell
 
 abbrev pub skip : Bool → Solutions → Path
 skip s x = cond (s && x.sat.possible && not x.sat.signed) (discard true x.dsat) x.dsat
 
+abbrev pub single : Path → Cell
+single p = record { best = p; paths = [ p ] }
+
+-- Equal argument counts acquire the same CompactSize prefix under
+-- every extension. Keep distinct counts separate until the last child.
+abbrev pub retain : List Path → Path → List Path → Bool → List Path
+retain [] p out found = cond found out (out ++ [ p ])
+retain (x ∷ xs) p out found = cond (eqb (length x.items) (length p.items))
+    (retain xs p (out ++ [ choose false x p ]) true)
+    (retain xs p (out ++ [ x ]) found)
+
+abbrev pub offer : Bool → Cell → Path → Cell
+offer s cell p =
+    let best = choose s cell.best p in
+    cond (not best.usable || not best.signed) (single best)
+        (cond (not p.usable) cell
+        (cond (not cell.best.usable) (single best)
+          (record { best = best; paths = retain cell.paths p [] false })))
+
+abbrev pub add_paths : Bool → Path → List Path → Cell → Cell
+add_paths _ _ [] acc = acc
+add_paths s arg (p ∷ ps) acc = add_paths s arg ps (offer s acc (join arg p))
+
+abbrev pub merge : Bool → Solutions → Cell → Cell → Cell
+merge s x current previous =
+    add_paths s x.sat previous.paths (add_paths s (skip s x) current.paths (single absent))
+
+abbrev pub row : Solutions → Row
+row x = [ single x.dsat, single x.sat ]
+
+abbrev pub read : Row → Option Solutions
+read [] = none
+read (_ ∷ []) = none
+read (negative ∷ positive ∷ _) = some (pair positive.best negative.best)
+
 abbrev pub wrapped : Bool → Unary → Solutions → Row
-wrapped s Unary.ThreshStart x = [ x.dsat, skip s x, x.sat ]
+wrapped s Unary.ThreshStart x = [ single x.dsat, single (skip s x), single x.sat ]
 wrapped s kind x = row (wrap s kind x)
 
 -- At j successes, either j children succeeded before a false child
 -- or j-1 succeeded before a true one. Outside the row there is no path.
-abbrev pub advance : Bool → Solutions → Row → Path → Row → Row
-advance _ x [] prev acc = acc ++ [ join x.sat prev ]
+abbrev pub advance : Bool → Solutions → Row → Cell → Row → Row
+advance s x [] prev acc = acc ++ [ add_paths s x.sat prev.paths (single absent) ]
 advance s x (p ∷ ps) prev acc =
-    advance s x ps p (acc ++ [ choose s (join (skip s x) p) (join x.sat prev) ])
+    advance s x ps p (acc ++ [ merge s x p prev ])
 
 abbrev pub extend : Bool → Solutions → Row → Option Row
 extend _ _ [] = none
 extend s x (all_false ∷ counts) =
-    some (advance s x counts absent [ join x.dsat all_false ])
+    some (advance s x counts (single absent) [ single (join x.dsat all_false.best) ])
 
 abbrev pub others : Bool → Row → ℕ → Path → Path
 others _ [] _ negative = negative
 others s (p ∷ ps) k negative =
-    others s ps (k - 1) (cond (eqb k 1) negative (choose s negative (discard s p)))
+    others s ps (k - 1) (cond (eqb k 1) negative (choose s negative (discard s p.best)))
 
 abbrev pub close : Bool → Row → ℕ → Option Solutions
 close _ [] _ = none
@@ -143,7 +170,7 @@ close _ (_ ∷ []) _ = none
 close s (zero ∷ masked ∷ rest) k = cond (ltb k (length (masked ∷ rest)))
     (elim (get_elem? (masked ∷ rest) k) [
       | none ↦ none
-      | some positive ↦ some (pair positive (others s rest k zero))
+      | some positive ↦ some (pair positive.best (others s rest k zero.best))
     ]) none
 
 abbrev pub Rows : Type 0

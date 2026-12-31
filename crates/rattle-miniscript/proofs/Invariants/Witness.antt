@@ -18,16 +18,29 @@ witness-concat = record {
         ≡ foldl w.push now.first.now.items now.second.now.items;
 }
 
+abbrev pub witness-retain : given.witness-retain-given
+witness-retain = record {
+    loop-path = λ now. w.retain now.path-iterator now.p.now now.out now.found
+        ≡ w.retain now.paths.now now.p.now [] false;
+}
+
+abbrev pub witness-extend_paths : given.witness-extend_paths-given
+witness-extend_paths = record {
+    loop-path = λ now. w.add_paths now.strict now.arg.now now.path-iterator now.acc
+        ≡ w.add_paths now.strict now.arg.now now.source.now.paths now.args.acc;
+}
+
 abbrev pub witness-advance : given.witness-advance-given
 witness-advance = record {
     loop-current = λ now. w.advance now.strict now.child.now now.current-iterator now.previous now.out
-        ≡ w.advance now.strict now.child.now now.counts.now w.absent [ w.join now.child.now.dsat now.all_false.now ];
+        ≡ w.advance now.strict now.child.now now.counts.now (w.single w.absent)
+            [ w.single (w.join now.child.now.dsat now.all_false.now.best) ];
 }
 
 abbrev pub witness-close : given.witness-close-given
 witness-close = record {
     loop-item = λ now. w.others now.strict now.item-iterator now.left now.rejected
-        ≡ w.others now.strict now.others.now now.k now.zero.now;
+        ≡ w.others now.strict now.others.now now.k now.zero.now.best;
 }
 
 abbrev pub witness-solve : given.witness-solve-given
