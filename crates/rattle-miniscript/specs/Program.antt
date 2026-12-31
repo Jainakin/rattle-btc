@@ -25,6 +25,7 @@ push s (some t) = some (s ++ [ t ])
 
 abbrev pub step : Context → Op → Stack → Option Stack
 step _ Op.Syntax s = some s
+step _ (Op.Threshold _) s = some s
 step ctx (Op.Atom kind) s = push s (rules.leaf ctx kind)
 step ctx (Op.Wrap kind) s = elim (top s) [
     | none ↦ none

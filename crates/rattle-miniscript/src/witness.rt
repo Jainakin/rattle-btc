@@ -1,5 +1,5 @@
 //! BIP 379 witness alternatives in bottom-to-top stack order.
-use crate::Path;
+use crate::{Base, Binary, Leaf, Miniscript, Op, Path, Solutions, Spend, Token, Unary, Witness, evidence, same_bytes};
 use std::clone::ExactClone;
 
 ghost { use Rattle.rattle_miniscript.specs.Witness as w };
@@ -54,10 +54,309 @@ pub(crate) fn choose(strict: bool, a: &Path, b: &Path) -> Path
 {
     if !a.possible { return copy_value(b); }
     if !b.possible { return copy_value(a); }
-    if strict && !a.signed && !b.signed { return copy_value(a); }
+    if strict && !a.signed && !b.signed { return unsafe_path(false); }
     if strict && !a.signed { return copy_value(a); }
     if strict && !b.signed { return copy_value(b); }
     if !a.usable { return copy_value(b); }
     if !b.usable { return copy_value(a); }
     if size(a.items.as_slice()) <= size(b.items.as_slice()) { copy_value(a) } else { copy_value(b) }
+}
+
+// Join the right child's arguments below the left child's. The left
+// child executes first, taking its arguments from the top of the stack.
+fn concat(first: &Path, second: &Path) -> Path
+    ensures { result ≡ w.join first.now second.now }
+{
+    if !first.possible || !second.possible { return missing(); }
+    let signed = first.signed || second.signed;
+    if !first.usable || !second.usable { return unsafe_path(signed); }
+    let mut items = copy_value(&first.items);
+    for item in second.items.as_slice() {
+        items.push(copy_value(item));
+    }
+    ready(signed, items)
+}
+
+fn select(path: &Path, left: bool) -> Path
+    ensures { result ≡ w.select path.now left }
+{
+    let item = if left { Vec::from([1u8]) } else { Vec::new() };
+    concat(path, &ready(false, Vec::from([item])))
+}
+
+// Noncanonical options can invalidate a competing unsigned choice.
+// They never supply the returned stack, even for a stand-alone dsat.
+fn discard(strict: bool, path: &Path) -> Path
+    ensures { result ≡ w.discard strict path.now }
+{
+    if strict && path.possible { unsafe_path(path.signed) } else { missing() }
+}
+
+fn nonzero(strict: bool, no: &Path) -> Path
+    ensures { result ≡ w.nonzero strict no.now }
+{
+    if no.usable {
+        let Some(item) = no.items.as_slice().last() else { return missing(); };
+        if item.is_empty() { return missing(); }
+    }
+    discard(strict, no)
+}
+
+fn wrap(strict: bool, kind: Unary, x: &Solutions) -> Solutions
+    ensures { result ≡ w.wrap strict kind x.now }
+{
+    let zero = ready(false, Vec::from([Vec::<u8>::new()]));
+    match kind {
+        Unary::DupIf => Solutions { sat: select(&x.sat, true), dsat: zero },
+        Unary::Verify => Solutions { sat: copy_value(&x.sat), dsat: missing() },
+        Unary::NonZero => Solutions {
+            sat: copy_value(&x.sat),
+            dsat: choose(strict, &zero, &nonzero(strict, &x.dsat)),
+        },
+        _ => copy_value(x),
+    }
+}
+
+fn both(strict: bool, x: &Solutions, y: &Solutions) -> Solutions
+    ensures { result ≡ w.both strict x.now y.now }
+{
+    let no = concat(&y.dsat, &x.dsat);
+    let first = discard(strict, &concat(&y.sat, &x.dsat));
+    let second = discard(strict, &concat(&y.dsat, &x.sat));
+    Solutions {
+        sat: concat(&y.sat, &x.sat),
+        dsat: choose(strict, &choose(strict, &no, &first), &second),
+    }
+}
+
+fn either(strict: bool, x: &Solutions, y: &Solutions) -> Solutions
+    ensures { result ≡ w.either strict x.now y.now }
+{
+    let one = choose(strict, &concat(&y.dsat, &x.sat), &concat(&y.sat, &x.dsat));
+    let two = discard(strict, &concat(&y.sat, &x.sat));
+    Solutions { sat: choose(strict, &one, &two), dsat: concat(&y.dsat, &x.dsat) }
+}
+
+fn branch(strict: bool, kind: Binary, x: &Solutions, y: &Solutions) -> Solutions
+    ensures { result ≡ w.branch strict kind x.now y.now }
+{
+    match kind {
+        Binary::AndV => Solutions {
+            sat: concat(&y.sat, &x.sat),
+            dsat: discard(strict, &concat(&y.dsat, &x.sat)),
+        },
+        Binary::AndB => both(strict, x, y),
+        Binary::OrB => either(strict, x, y),
+        Binary::OrC => Solutions {
+            sat: choose(strict, &x.sat, &concat(&y.sat, &x.dsat)),
+            dsat: missing(),
+        },
+        Binary::OrD => Solutions {
+            sat: choose(strict, &x.sat, &concat(&y.sat, &x.dsat)),
+            dsat: concat(&y.dsat, &x.dsat),
+        },
+        Binary::OrI => Solutions {
+            sat: choose(strict, &select(&x.sat, true), &select(&y.sat, false)),
+            dsat: choose(strict, &select(&x.dsat, true), &select(&y.dsat, false)),
+        },
+        Binary::ThreshAdd => copy_value(x),
+    }
+}
+
+fn andor(strict: bool, x: &Solutions, y: &Solutions, z: &Solutions) -> Solutions
+    ensures { result ≡ w.andor strict x.now y.now z.now }
+{
+    let other = discard(strict, &concat(&y.dsat, &x.sat));
+    Solutions {
+        sat: choose(strict, &concat(&y.sat, &x.sat), &concat(&z.sat, &x.dsat)),
+        dsat: choose(strict, &concat(&z.dsat, &x.dsat), &other),
+    }
+}
+
+// A row is indexed by the number of satisfied children. An ordinary
+// fragment has two cells, false then true. The first threshold child
+// already has that shape. Extend the row one child at a time.
+fn row(pair: &Solutions) -> Vec<Path>
+    ensures { result ≡ w.row pair.now }
+{
+    Vec::from([copy_value(&pair.dsat), copy_value(&pair.sat)])
+}
+
+fn read(cells: &[Path]) -> Option<Solutions>
+    ensures { result ≡ w.read cells.now }
+{
+    let no = cells.get(0)?;
+    let yes = cells.get(1)?;
+    Some(Solutions { sat: copy_value(yes), dsat: copy_value(no) })
+}
+
+fn advance(strict: bool, cells: &[Path], child: &Solutions) -> Vec<Path>
+    ensures { result ≡ w.advance strict child.now cells.now w.absent [] }
+{
+    let mut previous = missing();
+    let mut out = Vec::new();
+    for current in cells {
+        let no = concat(&child.dsat, current);
+        let yes = concat(&child.sat, &previous);
+        out.push(choose(strict, &no, &yes));
+        previous = copy_value(current);
+    }
+    out.push(concat(&child.sat, &previous));
+    out
+}
+
+// Only zero successes give a canonical dissatisfaction. Other counts
+// except k still contribute possible noncanonical alternatives.
+fn close(strict: bool, cells: &[Path], k: usize) -> Option<Solutions>
+    ensures { result ≡ w.close strict cells.now k }
+{
+    let (zero, others) = cells.split_first()?;
+    let yes = cells.get(k)?;
+    let mut no = copy_value(zero);
+    let mut left = k;
+    for item in others {
+        if left != 1 { no = choose(strict, &no, &discard(strict, item)); }
+        if left > 0 { left -= 1; }
+    }
+    Some(Solutions { sat: copy_value(yes), dsat: no })
+}
+
+fn combine(strict: bool, kind: Binary, x: &[Path], y: &[Path]) -> Option<Vec<Path>>
+    ensures { result ≡ w.combine strict kind x.now y.now }
+{
+    let right = read(y)?;
+    if let Binary::ThreshAdd = kind {
+        return Some(advance(strict, x, &right));
+    }
+    Some(row(&branch(strict, kind, &read(x)?, &right)))
+}
+
+fn apply(strict: bool, op: Op, rows: &mut Vec<Vec<Path>>) -> Option<()>
+    ensures {
+        elim result [
+          | Some _ ↦ w.step strict op rows.old ≡ Some rows.new
+          | None ↦ w.step strict op rows.old ≡ None
+        ]
+    }
+{
+    let next = match op {
+        Op::Atom(_) => return None,
+        Op::Syntax => return Some(()),
+        Op::Threshold(k) => {
+            let cells = rows.pop()?;
+            row(&close(strict, cells.as_slice(), k)?)
+        }
+        Op::Wrap(kind) => {
+            let x = read(rows.pop()?.as_slice())?;
+            row(&wrap(strict, kind, &x))
+        }
+        Op::Pair(kind) => {
+            let y = rows.pop()?;
+            let x = rows.pop()?;
+            combine(strict, kind, x.as_slice(), y.as_slice())?
+        }
+        Op::AndOr => {
+            let z = read(rows.pop()?.as_slice())?;
+            let y = read(rows.pop()?.as_slice())?;
+            let x = read(rows.pop()?.as_slice())?;
+            row(&andor(strict, &x, &y, &z))
+        }
+    };
+    rows.push(next);
+    Some(())
+}
+
+fn finish(strict: bool, timed: bool, result_pair: &Solutions) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ w.finish strict timed result_pair.now }
+    ensures signed_lock {
+        strict ≡ true → timed ≡ true →
+        elim result [ Some _ ↦ result_pair.now.sat.signed ≡ true | None ↦ ⊤ ]
+    }
+{
+    if strict && timed && !result_pair.sat.signed { return None; }
+    let p = if strict { &result_pair.sat } else { &result_pair.dsat };
+    if !p.possible || !p.usable { return None; }
+    Some(copy_value(&p.items))
+}
+
+fn solve(strict: bool, code: &[Token], facts: &[Solutions]) -> Option<Vec<Vec<u8>>>
+    ensures { result ≡ w.run strict code.now facts.now [] false }
+{
+    let mut rows = Vec::new();
+    let mut rest = facts;
+    let mut timed = false;
+    for token in code {
+        if let Op::Atom(kind) = token.op {
+            let (first, tail) = rest.split_first()?;
+            rows.push(row(first));
+            if let Leaf::Time = kind { timed = true; }
+            rest = tail;
+        } else {
+            apply(strict, token.op, &mut rows)?;
+        }
+    }
+    if rows.len() != 1 || !rest.is_empty() { return None; }
+    finish(strict, timed, &read(rows.pop()?.as_slice())?)
+}
+
+fn build(m: &Miniscript, spend: Spend, assets: &[Vec<u8>], positive: bool) -> Option<Witness>
+    ensures correct {
+        elim result [ Some out ↦ w.Correct m.now positive out | None ↦ ⊤ ]
+    }
+{
+    if !matches!(m.ty.base, Base::B) { return None; }
+    let mut keys = Vec::new();
+    let mut facts = Vec::new();
+    for token in m.code.as_slice() {
+        if let Op::Atom(kind) = token.op {
+            facts.push(evidence::resolve(m.ctx, spend, assets, token, kind, &mut keys, positive)?);
+        }
+    }
+    let items = solve(positive, m.code.as_slice(), facts.as_slice())?;
+    Some(Witness { items, facts })
+}
+
+fn identical(left: &[Vec<u8>], right: &[Vec<u8>]) -> bool
+    ensures { result ≡ true → left.now ≡ right.now }
+{
+    let mut rest = right;
+    for item in left {
+        let Some((other, tail)) = rest.split_first() else { return false; };
+        if !same_bytes(item.as_slice(), other.as_slice()) { return false; }
+        rest = tail;
+    }
+    rest.is_empty()
+}
+
+impl Miniscript {
+    /// Produce a non-malleable satisfaction from raw signatures and preimages.
+    /// Bind the digest to this script, input and sighash before calling.
+    pub fn satisfy(&self, spend: Spend, assets: &[Vec<u8>]) -> Option<Witness>
+        ensures { elim result [ Some out ↦ w.Correct self.now true out | None ↦ ⊤ ] }
+    {
+        build(self, spend, assets, true)
+    }
+
+    /// Produce a canonical false witness. A hash dissatisfaction is
+    /// replaceable and cannot be used inside a safe satisfaction.
+    pub fn dissatisfy(&self, spend: Spend, assets: &[Vec<u8>]) -> Option<Witness>
+        ensures { elim result [ Some out ↦ w.Correct self.now false out | None ↦ ⊤ ] }
+    {
+        build(self, spend, assets, false)
+    }
+
+    /// Revalidate a proposed stack without access to the original assets.
+    /// Require every argument in canonical order, including empty items.
+    pub fn verify(&self, spend: Spend, stack: &[Vec<u8>], positive: bool) -> Option<Witness>
+        ensures accepted {
+            elim result [
+              | Some out ↦ w.Correct self.now positive out × (out.items ≡ stack.now)
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let out = build(self, spend, stack, positive)?;
+        if !identical(out.items.as_slice(), stack) { return None; }
+        Some(out)
+    }
 }

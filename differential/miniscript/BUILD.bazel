@@ -4,6 +4,7 @@ rattle_binary(
     name = "miniscript",
     visibility = ["//visibility:private"],
     deps = [
+        "//crates/rattle-bitcoin:rattle_bitcoin",
         "//crates/rattle-miniscript:rattle_miniscript",
         "@rattle//library/std",
     ],

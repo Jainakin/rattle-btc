@@ -59,6 +59,7 @@ enum Binary {
 #[derive(Clone, Copy)]
 enum Op {
     Syntax,
+    Threshold(usize),
     Atom(Leaf),
     Wrap(Unary),
     Pair(Binary),
@@ -234,4 +235,22 @@ struct Path {
 struct Solutions {
     sat: Path,
     dsat: Path,
+}
+
+mod evidence;
+
+/// Canonical arguments and the resolved leaf facts used in the proof.
+/// Construction stays private so callers cannot replace those facts.
+#[derive(Drop)]
+pub struct Witness {
+    items: Vec<Vec<u8>>,
+    facts: Vec<Solutions>,
+}
+
+impl Witness {
+    pub fn items(&self) -> &[Vec<u8>]
+        ensures { result.now ≡ self.now.items }
+    {
+        self.items.as_slice()
+    }
 }

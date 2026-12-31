@@ -10,3 +10,32 @@ abbrev pub witness-size : given.witness-size-given
 witness-size = record {
     loop-item = λ now. foldl w.add_size now.n now.item-iterator ≡ w.size now.items.now;
 }
+
+abbrev pub witness-concat : given.witness-concat-given
+witness-concat = record {
+    loop-item = λ now. foldl w.push now.items now.item-iterator
+        ≡ foldl w.push now.first.now.items now.second.now.items;
+}
+
+abbrev pub witness-advance : given.witness-advance-given
+witness-advance = record {
+    loop-current = λ now. w.advance now.strict now.child.now now.current-iterator now.previous now.out
+        ≡ w.advance now.strict now.child.now now.cells.now w.absent [];
+}
+
+abbrev pub witness-close : given.witness-close-given
+witness-close = record {
+    loop-item = λ now. w.others now.strict now.item-iterator now.left now.no
+        ≡ w.others now.strict now.others.now now.k now.zero.now;
+}
+
+abbrev pub witness-solve : given.witness-solve-given
+witness-solve = record {
+    loop-token = λ now. w.run now.strict now.token-iterator now.rest.now now.rows now.timed
+        ≡ w.run now.strict now.code.now now.facts.now [] false;
+}
+
+abbrev pub witness-identical : given.witness-identical-given
+witness-identical = record {
+    loop-item = λ now. now.item-iterator ≡ now.rest.now → now.left.now ≡ now.right.now;
+}

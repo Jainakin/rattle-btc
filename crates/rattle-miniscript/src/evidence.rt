@@ -1,0 +1,220 @@
+//! Resolve BIP 379 atoms against one input and a pool of raw witness items.
+use crate::{Context, Leaf, Solutions, Spend, Token};
+use crate::literal::{expect, key, nibble, number, word};
+use crate::witness::{missing, ready, unsafe_path};
+use rattle_bitcoin::{
+    AbsoluteLockTime, PublicKey, Sequence, Version, decode_der, hash160, is_low_s,
+    ripemd160, sha256, sha256d, verify_ecdsa, verify_schnorr,
+};
+
+fn unlocked(spend: Spend, name: &[u8], value: u32) -> bool {
+    let sequence = Sequence::from_consensus(spend.sequence);
+    if name == b"after" {
+        let lock = AbsoluteLockTime::from_consensus(spend.lock_time);
+        return lock.permits_cltv(value as i64, sequence);
+    }
+    let version = Version::from_consensus(spend.version);
+    let Some(actual) = sequence.relative_lock_time(version, false) else { return false; };
+    let operand = Sequence::from_consensus(value);
+    let Some(required) = operand.relative_lock_time(version, false) else { return false; };
+    actual.is_time() == required.is_time() && actual.units() >= required.units()
+}
+
+fn preimage(name: &[u8], target: &[u8], raw: &[u8]) -> bool {
+    if raw.len() != 32 { return false; }
+    if name == b"sha256" { return target == &sha256(raw); }
+    if name == b"hash256" { return target == &sha256d(raw); }
+    if name == b"ripemd160" { return target == &ripemd160(raw); }
+    target == &hash160(raw)
+}
+
+fn hashlock(
+    name: &[u8], text: &[u8], assets: &[Vec<u8>], strict: bool,
+) -> Option<Solutions> {
+    let mut bytes = Vec::new();
+    for pair in text.as_chunks::<2>().0 {
+        bytes.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    let target = bytes.as_slice();
+    let mut sat = unsafe_path(false);
+    for item in assets {
+        if preimage(name, target, item.as_slice()) {
+            sat = ready(false, Vec::from([item.as_slice().to_vec()]));
+            break;
+        }
+    }
+    // Any wrong 32-byte preimage can be replaced by another. Use one
+    // only when the caller requests a stand-alone false witness.
+    let dsat = if strict {
+        unsafe_path(false)
+    } else {
+        let wrong = if preimage(name, target, &[0; 32]) { [1; 32] } else { [0; 32] };
+        if preimage(name, target, &wrong) { return None; }
+        ready(false, Vec::from([Vec::from(wrong)]))
+    };
+    Some(Solutions { sat, dsat })
+}
+
+fn encoded(ctx: Context, public: PublicKey, uncompressed: bool) -> Vec<u8> {
+    if ctx == Context::Tap { return Vec::from(public.x_only()); }
+    if uncompressed { return Vec::from(public.uncompressed()); }
+    Vec::from(public.compressed())
+}
+
+// Compare identities even across legacy encodings and opposite Tap parities.
+fn unique(ctx: Context, text: &[u8], keys: &mut Vec<Vec<u8>>) -> Option<PublicKey> {
+    let public = key(ctx, text)?;
+    let id = encoded(ctx, public, false);
+    for previous in keys.as_slice() {
+        if previous.as_slice() == id.as_slice() { return None; }
+    }
+    keys.push(id);
+    Some(public)
+}
+
+fn verifies(ctx: Context, spend: Spend, public: PublicKey, raw: &[u8]) -> bool {
+    let flag = spend.sighash;
+    if flag > 3 && (flag < 0x81 || flag > 0x83) { return false; }
+    if ctx == Context::Tap {
+        let Some((sig, tail)) = raw.split_first_chunk::<64>() else { return false; };
+        if flag == 0 {
+            if !tail.is_empty() { return false; }
+        } else if tail != &[flag] {
+            return false;
+        }
+        return verify_schnorr(public.x_only(), &spend.digest, *sig);
+    }
+    let Some((sig, actual)) = decode_der(raw) else { return false; };
+    if flag == 0 || actual != flag { return false; }
+    let (_, s) = sig.as_slice().split_at(32);
+    is_low_s(*s.as_array::<32>().unwrap()) && verify_ecdsa(public, spend.digest, sig)
+}
+
+fn signature(ctx: Context, spend: Spend, assets: &[Vec<u8>], public: PublicKey) -> Vec<u8> {
+    let mut best = Vec::<u8>::new();
+    for item in assets {
+        if !best.is_empty() && item.len() >= best.len() { continue; }
+        if verifies(ctx, spend, public, item.as_slice()) {
+            best = item.as_slice().to_vec();
+        }
+    }
+    best
+}
+
+fn single(
+    ctx: Context, spend: Spend, assets: &[Vec<u8>], public: PublicKey, kind: Leaf, width: usize,
+) -> Solutions {
+    let sig = signature(ctx, spend, assets, public);
+    let found = !sig.is_empty();
+    let mut yes = Vec::from([sig]);
+    let mut no = Vec::from([Vec::<u8>::new()]);
+    if let Leaf::PkH = kind {
+        let raw = encoded(ctx, public, width == 130);
+        yes.push(raw.as_slice().to_vec());
+        no.push(raw);
+    }
+    let sat = if found { ready(true, yes) } else { missing() };
+    Solutions { sat, dsat: ready(false, no) }
+}
+
+fn multi_a(
+    spend: Spend, assets: &[Vec<u8>], points: &[PublicKey], mut needed: usize,
+) -> Option<Solutions> {
+    let mut yes = Vec::new();
+    let mut no = Vec::new();
+    for i in 0..points.len() {
+        let public = points[points.len() - 1 - i];
+        let sig = if needed == 0 { Vec::new() } else {
+            signature(Context::Tap, spend, assets, public)
+        };
+        if !sig.is_empty() { needed = needed.checked_sub(1)?; }
+        yes.push(sig);
+        no.push(Vec::new());
+    }
+    let sat = if needed == 0 { ready(true, yes) } else { missing() };
+    Some(Solutions { sat, dsat: ready(false, no) })
+}
+
+fn multi(
+    ctx: Context, spend: Spend, assets: &[Vec<u8>], points: &[PublicKey], k: usize,
+) -> Option<Solutions> {
+    let mut sigs = Vec::new();
+    for &public in points {
+        let sig = signature(ctx, spend, assets, public);
+        if !sig.is_empty() { sigs.push(sig); }
+    }
+    let mut yes = Vec::from([Vec::<u8>::new()]);
+    let mut no = Vec::from([Vec::<u8>::new()]);
+    for _ in 0..k { no.push(Vec::new()); }
+    // At most 20 signatures. Rank by length, then by key position, but
+    // emit the selected signatures in CHECKMULTISIG order after the dummy.
+    let available = sigs.as_slice();
+    for i in 0..available.len() {
+        let candidate = available[i].as_slice();
+        let mut rank = 0usize;
+        for j in 0..available.len() {
+            let size = available[j].len();
+            if size < candidate.len() || (size == candidate.len() && j < i) {
+                rank = rank.checked_add(1)?;
+            }
+        }
+        if rank < k { yes.push(candidate.to_vec()); }
+    }
+    let sat = if yes.len() == no.len() { ready(true, yes) } else { missing() };
+    Some(Solutions { sat, dsat: ready(false, no) })
+}
+
+pub(crate) fn resolve(
+    ctx: Context, spend: Spend, assets: &[Vec<u8>], token: &Token, kind: Leaf,
+    keys: &mut Vec<Vec<u8>>, strict: bool,
+) -> Option<Solutions> {
+    // Desugared constants need no source spelling.
+    if let Leaf::Zero = kind {
+        return Some(Solutions { sat: missing(), dsat: ready(false, Vec::new()) });
+    }
+    if let Leaf::One = kind {
+        return Some(Solutions { sat: ready(false, Vec::new()), dsat: missing() });
+    }
+    let (prefix, tail) = word(token.text.as_slice());
+    let (name, tail) = if let Some(rest) = expect(tail, b':') {
+        word(rest)
+    } else {
+        (prefix, tail)
+    };
+    let (value, tail) = word(expect(tail, b'(')?);
+    match kind {
+        Leaf::Time => {
+            let n = number(value)?;
+            if n > 0x7fff_ffff { return None; }
+            let sat = if unlocked(spend, name, n as u32) {
+                ready(false, Vec::new())
+            } else {
+                missing()
+            };
+            Some(Solutions { sat, dsat: missing() })
+        }
+        Leaf::Hash => hashlock(name, value, assets, strict),
+        Leaf::PkK | Leaf::PkH => {
+            let public = unique(ctx, value, keys)?;
+            Some(single(ctx, spend, assets, public, kind, value.len()))
+        }
+        Leaf::Multi | Leaf::MultiA => {
+            let k = number(value)?;
+            let mut points = Vec::new();
+            let mut rest = tail;
+            for _step in tail {
+                let (text, next) = word(expect(rest, b',')?);
+                points.push(unique(ctx, text, keys)?);
+                if next == b")" {
+                    if let Leaf::MultiA = kind {
+                        return multi_a(spend, assets, points.as_slice(), k);
+                    }
+                    return multi(ctx, spend, assets, points.as_slice(), k);
+                }
+                rest = next;
+            }
+            None
+        }
+        _ => None,
+    }
+}

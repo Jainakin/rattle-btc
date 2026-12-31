@@ -13,6 +13,7 @@ fn apply(ctx: Context, op: Op, stack: &mut Vec<Ty>) -> Option<()>
 {
     let ty = match op {
         Op::Syntax => return Some(()),
+        Op::Threshold(_) => return Some(()),
         Op::Atom(kind) => rules::leaf(ctx, kind)?,
         Op::Wrap(kind) => rules::unary(ctx, kind, stack.pop()?)?,
         Op::Pair(kind) => {

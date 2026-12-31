@@ -1,5 +1,5 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
-from Rattle.rattle_miniscript.types use Path, Solutions, Unary, Binary, Op, Token, Leaf
+from Rattle.rattle_miniscript.types use Path, Solutions, Unary, Binary, Op, Token, Leaf, Witness, Miniscript, Base
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
@@ -38,3 +38,194 @@ choose strict a b =
     (cond (not a.usable) b
     (cond (not b.usable) a
     (cond (leb (size a.items) (size b.items)) a b)))))))
+
+abbrev pub push : Stack → List ℕ → Stack
+push xs x = xs ++ [ x ]
+
+abbrev pub join : Path → Path → Path
+join a b =
+    let sig = a.signed || b.signed in
+    cond (not a.possible || not b.possible) absent
+    (cond (not a.usable || not b.usable) (unsafe_path sig)
+        (ready sig (foldl push a.items b.items)))
+
+abbrev pub select : Path → Bool → Path
+select p left = join p (ready false [ cond left [ 1 ] [] ])
+
+abbrev pub discard : Bool → Path → Path
+discard strict p = cond (strict && p.possible) (unsafe_path p.signed) absent
+
+abbrev pub nonzero : Bool → Path → Path
+nonzero strict p = cond p.usable
+    (elim (get_elem? p.items (length p.items - 1)) [
+      | none ↦ absent
+      | some v ↦ cond (eqb (length v) 0) absent (discard strict p)
+    ]) (discard strict p)
+
+abbrev pub pair : Path → Path → Solutions
+pair yes no = record { sat = yes; dsat = no }
+
+abbrev pub zero : Path
+zero = ready false [ [] ]
+
+abbrev pub wrap : Bool → Unary → Solutions → Solutions
+wrap _ Unary.DupIf x = pair (select x.sat true) zero
+wrap _ Unary.Verify x = pair x.sat absent
+wrap s Unary.NonZero x = pair x.sat (choose s zero (nonzero s x.dsat))
+wrap _ _ x = x
+
+-- Right-hand arguments go below the left ones. A mixed AND, or an
+-- OR with both conditions true, is overcomplete.
+abbrev pub both : Bool → Solutions → Solutions → Solutions
+both s x y = pair (join y.sat x.sat)
+    (choose s (choose s (join y.dsat x.dsat) (discard s (join y.sat x.dsat)))
+        (discard s (join y.dsat x.sat)))
+
+abbrev pub either : Bool → Solutions → Solutions → Solutions
+either s x y = pair (choose s (choose s (join y.dsat x.sat) (join y.sat x.dsat))
+    (discard s (join y.sat x.sat))) (join y.dsat x.dsat)
+
+abbrev pub branch : Bool → Binary → Solutions → Solutions → Solutions
+branch s Binary.AndV x y = pair (join y.sat x.sat) (discard s (join y.dsat x.sat))
+branch s Binary.AndB x y = both s x y
+branch s Binary.OrB x y = either s x y
+branch s Binary.OrC x y = pair (choose s x.sat (join y.sat x.dsat)) absent
+branch s Binary.OrD x y = pair (choose s x.sat (join y.sat x.dsat)) (join y.dsat x.dsat)
+branch s Binary.OrI x y = pair (choose s (select x.sat true) (select y.sat false))
+    (choose s (select x.dsat true) (select y.dsat false))
+branch _ Binary.ThreshAdd x _ = x
+
+abbrev pub andor : Bool → Solutions → Solutions → Solutions → Solutions
+andor s x y z = pair (choose s (join y.sat x.sat) (join z.sat x.dsat))
+    (choose s (join z.dsat x.dsat) (discard s (join y.dsat x.sat)))
+
+abbrev pub Row : Type 0
+Row = List Path
+
+abbrev pub row : Solutions → Row
+row x = [ x.dsat, x.sat ]
+
+abbrev pub read : Row → Option Solutions
+read r = elim (get_elem? r 0) [
+    | none ↦ none
+    | some no ↦ elim (get_elem? r 1) [
+        | none ↦ none
+        | some yes ↦ some (pair yes no)
+    ]
+]
+
+-- At j successes, either j children succeeded before a false child
+-- or j-1 succeeded before a true one. Outside the row there is no path.
+abbrev pub advance : Bool → Solutions → Row → Path → Row → Row
+advance _ x [] prev acc = acc ++ [ join x.sat prev ]
+advance s x (p ∷ ps) prev acc =
+    advance s x ps p (acc ++ [ choose s (join x.dsat p) (join x.sat prev) ])
+
+abbrev pub others : Bool → Row → ℕ → Path → Path
+others _ [] _ no = no
+others s (p ∷ ps) k no =
+    others s ps (k - 1) (cond (eqb k 1) no (choose s no (discard s p)))
+
+abbrev pub close : Bool → Row → ℕ → Option Solutions
+close _ [] _ = none
+close s (zero ∷ rest) k = elim (get_elem? (zero ∷ rest) k) [
+    | none ↦ none
+    | some yes ↦ some (pair yes (others s rest k zero))
+]
+
+abbrev pub Rows : Type 0
+Rows = List Row
+
+abbrev pub top : Rows → Option Row
+top rs = get_elem? rs (length rs - 1)
+
+abbrev pub rest : Rows → Rows
+rest rs = take (length rs - 1) rs
+
+abbrev pub adding : Binary → Bool
+adding Binary.ThreshAdd = true
+adding _ = false
+
+abbrev pub combine : Bool → Binary → Row → Row → Option Row
+combine s kind x y = elim (read y) [
+  | none ↦ none
+  | some b ↦ cond (adding kind) (some (advance s b x absent []))
+      (elim (read x) [ none ↦ none | some a ↦ some (row (branch s kind a b)) ])
+]
+
+abbrev pub pop : Rows → Option Solutions
+pop rs = elim (top rs) [ none ↦ none | some r ↦ read r ]
+
+abbrev pub step : Bool → Op → Rows → Option Rows
+step _ Op.Syntax rs = some rs
+step _ (Op.Atom _) _ = none
+step s (Op.Threshold k) rs = elim (top rs) [
+  | none ↦ none
+  | some cells ↦ elim (close s cells k) [
+    | none ↦ none
+    | some x ↦ some (rest rs ++ [ row x ])
+  ]
+]
+step s (Op.Wrap kind) rs = elim (pop rs) [
+  | none ↦ none
+  | some x ↦ some (rest rs ++ [ row (wrap s kind x) ])
+]
+step s (Op.Pair kind) rs = elim (top rs) [
+  | none ↦ none
+  | some y ↦ elim (top (rest rs)) [
+    | none ↦ none
+    | some x ↦ elim (combine s kind x y) [
+      | none ↦ none
+      | some r ↦ some (rest (rest rs) ++ [ r ])
+    ]
+  ]
+]
+step s Op.AndOr rs = elim (pop rs) [
+  | none ↦ none
+  | some z ↦ elim (pop (rest rs)) [
+    | none ↦ none
+    | some y ↦ elim (pop (rest (rest rs))) [
+      | none ↦ none
+      | some x ↦ some (rest (rest (rest rs)) ++ [ row (andor s x y z) ])
+    ]
+  ]
+]
+
+abbrev pub finish : Bool → Bool → Solutions → Option Stack
+finish strict timed x =
+    let p = cond strict x.sat x.dsat in
+    cond (strict && timed && not x.sat.signed) none
+        (cond (p.possible && p.usable) (some p.items) none)
+
+abbrev pub time : Leaf → Bool
+time Leaf.Time = true
+time _ = false
+
+abbrev pub atom : Op → Option Leaf
+atom (Op.Atom leaf) = some leaf
+atom _ = none
+
+abbrev pub uncons : List Solutions → Option (Solutions × List Solutions)
+uncons [] = none
+uncons (x ∷ xs) = some (x, xs)
+
+abbrev pub run : Bool → List Token → List Solutions → Rows → Bool → Option Stack
+run s [] facts rs timed = cond (eqb (length rs) 1 && eqb (length facts) 0)
+    (elim (pop rs) [ none ↦ none | some x ↦ finish s timed x ]) none
+run s (t ∷ ts) facts rs timed = elim (atom t.op) [
+  | some kind ↦ elim (uncons facts) [
+      | none ↦ none
+      | some p ↦ run s ts p.1 (rs ++ [ row p.0 ]) (timed || time kind)
+    ]
+  | none ↦ elim (step s t.op rs) [
+      | none ↦ none
+      | some next ↦ run s ts facts next timed
+    ]
+]
+
+-- The proof is relative to the authenticated leaf facts kept alongside
+-- the returned arguments. The run must consume the entire program and
+-- every fact, and finish with exactly one row.
+abbrev pub Correct : Miniscript → Bool → Witness → Type 0
+Correct m positive out = (m.ty.base ≡ Base.B)
+    × (run positive m.code out.facts [] false ≡ some out.items)
