@@ -1,7 +1,6 @@
 //! Resolve BIP 379 atoms against one input and a pool of raw witness items.
-use crate::{Context, Leaf, Solutions, Spend, Token};
+use crate::{Context, Fact, Leaf, Spend, Token};
 use crate::literal::{expect, key, nibble, number, word};
-use crate::witness::{missing, ready, unsafe_path};
 use rattle_bitcoin::{
     AbsoluteLockTime, PublicKey, Sequence, Version, decode_der, hash160, is_low_s,
     ripemd160, sha256, sha256d, verify_ecdsa, verify_schnorr,
@@ -29,30 +28,23 @@ fn preimage(name: &[u8], target: &[u8], raw: &[u8]) -> bool {
 }
 
 fn hashlock(
-    name: &[u8], text: &[u8], assets: &[Vec<u8>], strict: bool,
-) -> Option<Solutions> {
+    name: &[u8], text: &[u8], assets: &[Vec<u8>],
+) -> Option<Fact> {
     let mut bytes = Vec::new();
     for pair in text.as_chunks::<2>().0 {
         bytes.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
     }
     let target = bytes.as_slice();
-    let mut sat = unsafe_path(false);
+    let mut value = Vec::new();
     for item in assets {
         if preimage(name, target, item.as_slice()) {
-            sat = ready(false, Vec::from([item.as_slice().to_vec()]));
+            value = item.as_slice().to_vec();
             break;
         }
     }
-    // Any wrong 32-byte preimage can be replaced by another. Use one
-    // only when the caller requests a stand-alone false witness.
-    let dsat = if strict {
-        unsafe_path(false)
-    } else {
-        let wrong = if preimage(name, target, &[0; 32]) { [1; 32] } else { [0; 32] };
-        if preimage(name, target, &wrong) { return None; }
-        ready(false, Vec::from([Vec::from(wrong)]))
-    };
-    Some(Solutions { sat, dsat })
+    let wrong = if preimage(name, target, &[0; 32]) { [1; 32] } else { [0; 32] };
+    if preimage(name, target, &wrong) { return None; }
+    Some(Fact { unlocked: false, value, extra: Vec::from(wrong), slots: Vec::new() })
 }
 
 fn encoded(ctx: Context, public: PublicKey, uncompressed: bool) -> Vec<u8> {
@@ -101,79 +93,64 @@ fn signature(ctx: Context, spend: Spend, assets: &[Vec<u8>], public: PublicKey) 
     best
 }
 
-fn single(
-    ctx: Context, spend: Spend, assets: &[Vec<u8>], public: PublicKey, kind: Leaf, width: usize,
-) -> Solutions {
-    let sig = signature(ctx, spend, assets, public);
-    let found = !sig.is_empty();
-    let mut yes = Vec::from([sig]);
-    let mut no = Vec::from([Vec::<u8>::new()]);
-    if let Leaf::PkH = kind {
-        let raw = encoded(ctx, public, width == 130);
-        yes.push(raw.as_slice().to_vec());
-        no.push(raw);
-    }
-    let sat = if found { ready(true, yes) } else { missing() };
-    Solutions { sat, dsat: ready(false, no) }
+fn empty(unlocked: bool, slots: Vec<Vec<u8>>) -> Fact {
+    Fact { unlocked, slots, value: Vec::new(), extra: Vec::new() }
 }
 
 fn multi_a(
     spend: Spend, assets: &[Vec<u8>], points: &[PublicKey], mut needed: usize,
-) -> Option<Solutions> {
-    let mut yes = Vec::new();
-    let mut no = Vec::new();
+) -> Option<Fact> {
+    let mut slots = Vec::new();
     for i in 0..points.len() {
         let public = points[points.len() - 1 - i];
         let sig = if needed == 0 { Vec::new() } else {
             signature(Context::Tap, spend, assets, public)
         };
         if !sig.is_empty() { needed = needed.checked_sub(1)?; }
-        yes.push(sig);
-        no.push(Vec::new());
+        slots.push(sig);
     }
-    let sat = if needed == 0 { ready(true, yes) } else { missing() };
-    Some(Solutions { sat, dsat: ready(false, no) })
+    slots.as_mut_slice().reverse();
+    Some(empty(false, slots))
 }
 
 fn multi(
     ctx: Context, spend: Spend, assets: &[Vec<u8>], points: &[PublicKey], k: usize,
-) -> Option<Solutions> {
+) -> Option<Fact> {
     let mut sigs = Vec::new();
     for &public in points {
         let sig = signature(ctx, spend, assets, public);
-        if !sig.is_empty() { sigs.push(sig); }
+        sigs.push(sig);
     }
-    let mut yes = Vec::from([Vec::<u8>::new()]);
-    let mut no = Vec::from([Vec::<u8>::new()]);
-    for _ in 0..k { no.push(Vec::new()); }
+    let mut slots = Vec::new();
     // At most 20 signatures. Rank by length, then by key position, but
     // emit the selected signatures in CHECKMULTISIG order after the dummy.
     let available = sigs.as_slice();
     for i in 0..available.len() {
         let candidate = available[i].as_slice();
+        if candidate.is_empty() {
+            slots.push(Vec::new());
+            continue;
+        }
         let mut rank = 0usize;
         for j in 0..available.len() {
             let size = available[j].len();
+            if size == 0 { continue; }
             if size < candidate.len() || (size == candidate.len() && j < i) {
                 rank = rank.checked_add(1)?;
             }
         }
-        if rank < k { yes.push(candidate.to_vec()); }
+        slots.push(if rank < k { candidate.to_vec() } else { Vec::new() });
     }
-    let sat = if yes.len() == no.len() { ready(true, yes) } else { missing() };
-    Some(Solutions { sat, dsat: ready(false, no) })
+    Some(empty(false, slots))
 }
 
 pub(crate) fn resolve(
     ctx: Context, spend: Spend, assets: &[Vec<u8>], token: &Token, kind: Leaf,
-    keys: &mut Vec<Vec<u8>>, strict: bool,
-) -> Option<Solutions> {
+    keys: &mut Vec<Vec<u8>>,
+) -> Option<Fact> {
     // Desugared constants need no source spelling.
-    if let Leaf::Zero = kind {
-        return Some(Solutions { sat: missing(), dsat: ready(false, Vec::new()) });
-    }
-    if let Leaf::One = kind {
-        return Some(Solutions { sat: ready(false, Vec::new()), dsat: missing() });
+    if matches!(kind, Leaf::Zero | Leaf::One) {
+        return Some(empty(false, Vec::new()));
     }
     let (prefix, tail) = word(token.text.as_slice());
     let (name, tail) = if let Some(rest) = expect(tail, b':') {
@@ -186,19 +163,16 @@ pub(crate) fn resolve(
         Leaf::Time => {
             let n = number(value)?;
             if n > 0x7fff_ffff { return None; }
-            let sat = if unlocked(spend, name, n as u32) {
-                ready(false, Vec::new())
-            } else {
-                missing()
-            };
-            Some(Solutions { sat, dsat: missing() })
+            Some(empty(unlocked(spend, name, n as u32), Vec::new()))
         }
-        Leaf::Hash => hashlock(name, value, assets, strict),
+        Leaf::Hash => hashlock(name, value, assets),
         Leaf::PkK | Leaf::PkH => {
             let public = unique(ctx, value, keys)?;
-            Some(single(ctx, spend, assets, public, kind, value.len()))
+            let extra = encoded(ctx, public, value.len() == 130);
+            let sig = signature(ctx, spend, assets, public);
+            Some(Fact { unlocked: false, value: sig, extra, slots: Vec::new() })
         }
-        Leaf::Multi | Leaf::MultiA => {
+        Leaf::Multi(_, _) | Leaf::MultiA(_, _) => {
             let k = number(value)?;
             let mut points = Vec::new();
             let mut rest = tail;
@@ -206,7 +180,7 @@ pub(crate) fn resolve(
                 let (text, next) = word(expect(rest, b',')?);
                 points.push(unique(ctx, text, keys)?);
                 if next == b")" {
-                    if let Leaf::MultiA = kind {
+                    if let Leaf::MultiA(_, _) = kind {
                         return multi_a(spend, assets, points.as_slice(), k);
                     }
                     return multi(ctx, spend, assets, points.as_slice(), k);

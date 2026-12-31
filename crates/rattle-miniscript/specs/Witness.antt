@@ -1,9 +1,9 @@
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
-from Rattle.rattle_miniscript.types use Path, Solutions, Unary, Binary, Op, Token, Leaf, Witness, Miniscript, Base
+from Rattle.rattle_miniscript.types use Path, Solutions, Unary, Binary, Op, Token, Leaf, Witness, Miniscript, Base, Context, Fact
 from native.Bool use eqb, leb, ltb
 from native.List use get_elem?, length, take
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
-from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.List use List, [], foldl, reverse, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -23,8 +23,11 @@ ready sig xs = record { possible = true; usable = true; signed = sig; items = xs
 abbrev pub add_size : ℕ → List ℕ → ℕ
 add_size n item = cond (ltb 4000000 n || ltb 73 (length item)) 4000001 (n + 1 + length item)
 
+abbrev pub prefix : ℕ → ℕ
+prefix n = cond (ltb n 253) 1 (cond (leb n 65535) 3 (cond (leb n 4294967295) 5 9))
+
 abbrev pub size : Stack → ℕ
-size xs = foldl add_size 0 xs
+size xs = foldl add_size (prefix (length xs)) xs
 
 -- A DONTUSE path still competes with a usable path. Two possible
 -- alternatives without signatures prevent a unique spending witness.
@@ -110,12 +113,24 @@ read [] = none
 read (_ ∷ []) = none
 read (negative ∷ positive ∷ _) = some (pair positive negative)
 
+abbrev pub skip : Bool → Solutions → Path
+skip s x = cond (s && x.sat.possible && not x.sat.signed) (discard true x.dsat) x.dsat
+
+abbrev pub wrapped : Bool → Unary → Solutions → Row
+wrapped s Unary.ThreshStart x = [ x.dsat, skip s x, x.sat ]
+wrapped s kind x = row (wrap s kind x)
+
 -- At j successes, either j children succeeded before a false child
 -- or j-1 succeeded before a true one. Outside the row there is no path.
 abbrev pub advance : Bool → Solutions → Row → Path → Row → Row
 advance _ x [] prev acc = acc ++ [ join x.sat prev ]
 advance s x (p ∷ ps) prev acc =
-    advance s x ps p (acc ++ [ choose s (join x.dsat p) (join x.sat prev) ])
+    advance s x ps p (acc ++ [ choose s (join (skip s x) p) (join x.sat prev) ])
+
+abbrev pub extend : Bool → Solutions → Row → Option Row
+extend _ _ [] = none
+extend s x (all_false ∷ counts) =
+    some (advance s x counts absent [ join x.dsat all_false ])
 
 abbrev pub others : Bool → Row → ℕ → Path → Path
 others _ [] _ negative = negative
@@ -124,8 +139,9 @@ others s (p ∷ ps) k negative =
 
 abbrev pub close : Bool → Row → ℕ → Option Solutions
 close _ [] _ = none
-close s (zero ∷ rest) k = cond (ltb k (length (zero ∷ rest)))
-    (elim (get_elem? (zero ∷ rest) k) [
+close _ (_ ∷ []) _ = none
+close s (zero ∷ masked ∷ rest) k = cond (ltb k (length (masked ∷ rest)))
+    (elim (get_elem? (masked ∷ rest) k) [
       | none ↦ none
       | some positive ↦ some (pair positive (others s rest k zero))
     ]) none
@@ -146,7 +162,7 @@ adding _ = false
 abbrev pub combine : Bool → Binary → Row → Row → Option Row
 combine s kind x y = elim (read y) [
   | none ↦ none
-  | some b ↦ cond (adding kind) (some (advance s b x absent []))
+  | some b ↦ cond (adding kind) (extend s b x)
       (elim (read x) [ none ↦ none | some a ↦ some (row (branch s kind a b)) ])
 ]
 
@@ -165,7 +181,7 @@ step s (Op.Threshold k) rs = elim (top rs) [
 ]
 step s (Op.Wrap kind) rs = elim (pop rs) [
   | none ↦ none
-  | some x ↦ some (rest rs ++ [ row (wrap s kind x) ])
+  | some x ↦ some (rest rs ++ [ wrapped s kind x ])
 ]
 step s (Op.Pair kind) rs = elim (top rs) [
   | none ↦ none
@@ -202,17 +218,66 @@ abbrev pub atom : Op → Option Leaf
 atom (Op.Atom leaf) = some leaf
 atom _ = none
 
-abbrev pub uncons : List Solutions → Option (Solutions × List Solutions)
+-- Authenticated facts contain raw data only. The typed token determines
+-- which arguments are consumed and whether a signature is present.
+abbrev pub key : Bool → Fact → Solutions
+key hashed f =
+    let extra = cond hashed [ f.extra ] [] in
+    pair (cond (eqb (length f.value) 0) absent (ready true (f.value ∷ extra)))
+        (ready false ([] ∷ extra))
+
+abbrev pub digest : Bool → Fact → Option Solutions
+digest s f = cond (eqb (length f.extra) 32)
+    (some (pair (cond (eqb (length f.value) 32) (ready false [ f.value ]) (unsafe_path false))
+        (cond s (unsafe_path false) (ready false [ f.extra ])))) none
+
+abbrev pub start : Bool → Stack
+start tap = cond tap [] [ [] ]
+
+-- Slots are in key order. CHECKMULTISIG drops unused slots and
+-- prepends a dummy. CHECKSIGADD consumes one slot per key in reverse.
+abbrev pub collect : Bool → ℕ → Stack → ℕ → Stack → Stack → Option Solutions
+collect tap _ [] left live dead = some (pair
+    (cond (eqb left 0) (ready true (cond tap (reverse live) live)) absent)
+    (ready false dead))
+collect tap k (slot ∷ more) left live dead =
+    let present = not (eqb (length slot) 0) in
+    cond (present && eqb left 0) none
+      (collect tap k more (cond present (left - 1) left)
+        (cond (tap || present) (live ++ [ slot ]) live)
+        (cond (tap || leb (length dead) k) (dead ++ [ [] ]) dead))
+
+abbrev pub multisig : Bool → ℕ → ℕ → Stack → Option Solutions
+multisig tap k n slots = cond (eqb (length slots) n && ltb 0 k && leb k n)
+    (collect tap k slots k (start tap) (start tap)) none
+
+abbrev pub empty : Path
+empty = ready false []
+
+abbrev pub solutions : Bool → Leaf → Fact → Option Solutions
+solutions _ Leaf.Zero _ = some (pair absent empty)
+solutions _ Leaf.One _ = some (pair empty absent)
+solutions _ Leaf.Time f = some (pair (cond f.unlocked empty absent) absent)
+solutions s Leaf.Hash f = digest s f
+solutions _ Leaf.PkK f = some (key false f)
+solutions _ Leaf.PkH f = some (key true f)
+solutions _ (Leaf.Multi k n) f = multisig false k n f.slots
+solutions _ (Leaf.MultiA k n) f = multisig true k n f.slots
+
+abbrev pub uncons : List Fact → Option (Fact × List Fact)
 uncons [] = none
 uncons (x ∷ xs) = some (x, xs)
 
-abbrev pub run : Bool → List Token → List Solutions → Rows → Bool → Option Stack
+abbrev pub run : Bool → List Token → List Fact → Rows → Bool → Option Stack
 run s [] facts rs timed = cond (eqb (length rs) 1 && eqb (length facts) 0)
     (elim (pop rs) [ none ↦ none | some x ↦ finish s timed x ]) none
 run s (t ∷ ts) facts rs timed = elim (atom t.op) [
   | some kind ↦ elim (uncons facts) [
       | none ↦ none
-      | some p ↦ run s ts p.1 (rs ++ [ row p.0 ]) (timed || time kind)
+      | some p ↦ elim (solutions s kind p.0) [
+          | none ↦ none
+          | some x ↦ run s ts p.1 (rs ++ [ row x ]) (timed || time kind)
+        ]
     ]
   | none ↦ elim (step s t.op rs) [
       | none ↦ none
@@ -220,9 +285,23 @@ run s (t ∷ ts) facts rs timed = elim (atom t.op) [
     ]
 ]
 
+abbrev pub selector : Op → Bool
+selector (Op.Pair Binary.OrI) = true
+selector (Op.Wrap Unary.DupIf) = true
+selector _ = false
+
+abbrev pub selectors : List Token → Bool
+selectors [] = false
+selectors (t ∷ ts) = selector t.op || selectors ts
+
+abbrev pub legacy : Context → Bool
+legacy Context.Legacy = true
+legacy _ = false
+
 -- The proof is relative to the authenticated leaf facts kept alongside
 -- the returned arguments. The run must consume the entire program and
 -- every fact, and finish with exactly one row.
 abbrev pub Correct : Miniscript → Bool → Witness → Type 0
 Correct m positive out = (m.ty.base ≡ Base.B)
+    × ((positive && legacy m.ctx && selectors m.code) ≡ false)
     × (run positive m.code out.facts [] false ≡ some out.items)

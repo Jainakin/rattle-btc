@@ -5,7 +5,9 @@ use miniscript::bitcoin::hashes::{hash160, ripemd160, sha256, Hash};
 use miniscript::bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
 use miniscript::bitcoin::taproot::{self, TapLeafHash};
 use miniscript::bitcoin::{absolute, ecdsa, relative, EcdsaSighashType, Sequence, TapSighashType};
-use miniscript::{hash256, DefiniteDescriptorKey as Key, Miniscript, Satisfier, ToPublicKey};
+use miniscript::{
+    hash256, DefiniteDescriptorKey as Key, Miniscript, Satisfier, ScriptContext, ToPublicKey,
+};
 
 const BINARY: &str = "../bazel-bin/differential/miniscript/miniscript";
 const SAT: u8 = 7;
@@ -118,12 +120,17 @@ impl Satisfier<Key> for Assets<'_> {
     }
 }
 
+// BIP 379 limit vectors use K<n> for the nth generator multiple.
+fn vector_key(number: u16) -> SecretKey {
+    let mut bytes = [0; 32];
+    bytes[30..].copy_from_slice(&number.to_be_bytes());
+    SecretKey::from_slice(&bytes).unwrap()
+}
+
 impl Spend {
-    fn sign(self, number: u8) -> Vec<u8> {
+    fn sign(self, number: u16) -> Vec<u8> {
         let secp = Secp256k1::new();
-        let mut bytes = [0; 32];
-        bytes[31] = number;
-        let key = SecretKey::from_slice(&bytes).unwrap();
+        let key = vector_key(number);
         let msg = Message::from_digest(self.digest);
         if self.context == TAP.context {
             taproot::Signature {
@@ -167,7 +174,7 @@ impl Spend {
 
     #[track_caller]
     fn rust(self, expr: &str, items: &[Vec<u8>]) -> Result<Stack, miniscript::Error> {
-        eprintln!("sat {self:?} {expr}");
+        eprintln!("sat {self:?} {expr:.180}");
         let assets = Assets { spend: self, items };
         let script = self.expand(expr);
         // Relax the parser's spending policy for individual fragments. The
@@ -407,6 +414,86 @@ fn threshold_counts_and_multisig_order() {
     WSH.sat("thresh(1,pk(A),a:pk(B))", &[WSH.sign(2)]);
     WSH.sat("thresh(2,pk(A),a:pk(B))", &[WSH.sign(2), WSH.sign(1)]);
     WSH.sat("thresh(1,pk(A),al:1)", &[WSH.sign(1)]);
+}
+
+#[test]
+fn threshold_requires_unsigned_child_even_when_two_signatures_cost_less() {
+    let [a, b] = [TAP.sign(1), TAP.sign(2)];
+    let [p, q] = [vec![0; 32], vec![1; 32]];
+    let unsigned = format!(
+        "l:and_v(v:sha256({}),tv:sha256({}))",
+        sha256::Hash::hash(&p),
+        sha256::Hash::hash(&q)
+    );
+    let assets = [b.clone(), a.clone(), p.clone(), q.clone()];
+    for (expr, omitted) in [
+        (
+            format!("thresh(2,pk(A),s:pk(B),a{unsigned})"),
+            vec![vec![1], b.clone(), a.clone()],
+        ),
+        (
+            format!("thresh(2,{unsigned},s:pk(A),s:pk(B))"),
+            vec![b.clone(), a.clone(), vec![1]],
+        ),
+    ] {
+        // Rust keeps A on a tie, even though the input supplies B first.
+        let witness = TAP.sat(&expr, &assets);
+        assert!(witness.contains(&a) && witness.contains(&p) && witness.contains(&q));
+        assert!(!witness.contains(&b));
+        TAP.unavailable(&expr, &assets[..2]);
+        TAP.unavailable(&expr, &assets[..3]);
+        TAP.unavailable(&expr, &[a.clone(), b.clone(), q.clone()]);
+        TAP.reject(VERIFY, &expr, &omitted);
+    }
+}
+
+#[test]
+fn legacy_rejects_malleable_selectors() {
+    let items = [LEGACY.sign(1)];
+    for expr in [
+        "or_i(pk(A),pk(B))",
+        "and_v(v:pk(A),dv:1)",
+        "l:pk(A)",
+        "u:pk(A)",
+    ] {
+        let script =
+            Miniscript::<Key, miniscript::Legacy>::from_str_insane(&LEGACY.expand(expr)).unwrap();
+        assert!(script
+            .iter()
+            .any(|m| miniscript::Legacy::check_terminal_non_malleable(&m.node).is_err()));
+        // The same canonical bytes work with SegWit v0 MINIMALIF policy.
+        let stack = WSH.sat(expr, &items);
+        LEGACY.reject(SAT, expr, &items);
+        LEGACY.reject(VERIFY, expr, &stack);
+    }
+    LEGACY.reject(SAT, "dv:1", &[]);
+    LEGACY.reject(VERIFY, "dv:1", &[vec![1]]);
+    LEGACY.dsat("dv:1", vec![vec![]]);
+}
+
+#[test]
+fn compact_size_count_changes_the_cheapest_tap_branch() {
+    let secp = Secp256k1::new();
+    let keys: Vec<_> = (1..=314)
+        .map(|n| {
+            vector_key(n)
+                .public_key(&secp)
+                .x_only_public_key()
+                .0
+                .to_string()
+        })
+        .collect();
+    let expr = format!(
+        "or_i(multi_a(1,{}),multi_a(4,{}))",
+        keys[..252].join(","),
+        keys[252..].join(",")
+    );
+    let assets = [252, 311, 312, 313, 314].map(|n| TAP.sign(n));
+    // Left has 318 item bytes plus a three-byte count. Right has 319 plus one.
+    let left = TAP.sat(&expr, &assets[..1]);
+    let best = TAP.sat(&expr, &assets);
+    assert_eq!((left.len(), serialize(&left).len()), (253, 321));
+    assert_eq!((best.len(), serialize(&best).len()), (63, 320));
 }
 
 #[test]

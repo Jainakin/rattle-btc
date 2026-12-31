@@ -21,7 +21,7 @@ witness-concat = record {
 abbrev pub witness-advance : given.witness-advance-given
 witness-advance = record {
     loop-current = λ now. w.advance now.strict now.child.now now.current-iterator now.previous now.out
-        ≡ w.advance now.strict now.child.now now.cells.now w.absent [];
+        ≡ w.advance now.strict now.child.now now.counts.now w.absent [ w.join now.child.now.dsat now.all_false.now ];
 }
 
 abbrev pub witness-close : given.witness-close-given
@@ -36,7 +36,18 @@ witness-solve = record {
         ≡ w.run now.strict now.code.now now.facts.now [] false;
 }
 
+abbrev pub witness-selectors : given.witness-selectors-given
+witness-selectors = record {
+    loop-token = λ now. w.selectors now.token-iterator ≡ w.selectors now.code.now;
+}
+
 abbrev pub witness-identical : given.witness-identical-given
 witness-identical = record {
     loop-item = λ now. now.item-iterator ≡ now.rest.now → now.left.now ≡ now.right.now;
+}
+
+abbrev pub atoms-multisig : given.atoms-multisig-given
+atoms-multisig = record {
+    loop-slot = λ now. w.collect now.tap now.k now.slot-iterator now.left now.live now.dead
+        ≡ w.collect now.tap now.k now.slots.now now.k (w.start now.tap) (w.start now.tap);
 }

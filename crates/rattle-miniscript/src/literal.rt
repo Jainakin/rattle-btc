@@ -59,7 +59,7 @@ pub(crate) fn key(ctx: Context, text: &[u8]) -> Option<PublicKey> {
     }
 }
 
-fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<&[u8]> {
+fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<(usize, usize, &[u8])> {
     let (digits, tail) = word(body);
     let required = number(digits)?;
     if required > limit { return None; }
@@ -74,7 +74,7 @@ fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<&[u8]> {
         let (delimiter, next) = tail.split_first()?;
         if *delimiter == b')' {
             if i + 1 < required { return None; }
-            return Some(next);
+            return Some((required, i + 1, next));
         }
         rest = tail;
     }
@@ -84,8 +84,14 @@ fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<&[u8]> {
 pub(crate) fn atom<'a>(
     ctx: Context, name: &[u8], body: &'a [u8],
 ) -> Option<(Leaf, &'a [u8])> {
-    if name == b"multi" { return Some((Leaf::Multi, multisig(ctx, body, 20)?)); }
-    if name == b"multi_a" { return Some((Leaf::MultiA, multisig(ctx, body, 999)?)); }
+    if name == b"multi" {
+        let (k, n, rest) = multisig(ctx, body, 20)?;
+        return Some((Leaf::Multi(k, n), rest));
+    }
+    if name == b"multi_a" {
+        let (k, n, rest) = multisig(ctx, body, 999)?;
+        return Some((Leaf::MultiA(k, n), rest));
+    }
     let (value, tail) = word(body);
     let rest = expect(tail, b')')?;
     if name == b"after" || name == b"older" {

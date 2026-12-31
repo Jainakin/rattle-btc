@@ -43,7 +43,7 @@ pub struct Ty {
 
 #[derive(Clone, Copy)]
 enum Leaf {
-    Zero, One, PkK, PkH, Time, Hash, Multi, MultiA,
+    Zero, One, PkK, PkH, Time, Hash, Multi(usize, usize), MultiA(usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -238,13 +238,24 @@ struct Solutions {
 }
 
 mod evidence;
+mod atoms;
+
+// Resolved facts carry no solver decisions. The atom and k-of-n
+// operands in the typed program determine the witness shape.
+#[derive(Drop)]
+struct Fact {
+    unlocked: bool,
+    value: Vec<u8>,
+    extra: Vec<u8>,
+    slots: Vec<Vec<u8>>,
+}
 
 /// Canonical arguments and the resolved leaf facts used in the proof.
 /// Construction stays private so callers cannot replace those facts.
 #[derive(Drop)]
 pub struct Witness {
     items: Vec<Vec<u8>>,
-    facts: Vec<Solutions>,
+    facts: Vec<Fact>,
 }
 
 impl Witness {

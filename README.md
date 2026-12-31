@@ -446,7 +446,10 @@ stack using only those arguments and requires an exact match.
 
 A false hash witness is replaceable. The solver can produce one on request
 but excludes it from a non-malleable spend. It rejects repeated keys and
-requires a signature when the script contains a timelock. Callers must
+requires a signature when the script contains a timelock. Legacy lacks
+MINIMALIF, so the spending path also rejects `or_i`, `d:` and their aliases.
+A threshold must use every possible unsigned child before comparing
+serialized witness sizes. Callers must
 check descriptor sanity, resource limits, chain maturity and transaction
 binding separately. See [M4.T03](tasks/M4.T03.md) for the proof assumptions
 and the Rust and Core comparisons.

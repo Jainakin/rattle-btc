@@ -49,8 +49,8 @@ pub(crate) fn leaf(ctx: Context, kind: Leaf) -> Option<Ty>
         Leaf::PkH => Some(ty(Base::K, false, false, true, true, true)),
         Leaf::Time => Some(ty(Base::B, true, false, false, false, false)),
         Leaf::Hash => Some(ty(Base::B, false, true, true, true, true)),
-        Leaf::Multi => (!tap(ctx)).then_some(ty(Base::B, false, false, true, true, true)),
-        Leaf::MultiA => tap(ctx).then_some(ty(Base::B, false, false, false, true, true)),
+        Leaf::Multi(_, _) => (!tap(ctx)).then_some(ty(Base::B, false, false, true, true, true)),
+        Leaf::MultiA(_, _) => tap(ctx).then_some(ty(Base::B, false, false, false, true, true)),
     }
 }
 

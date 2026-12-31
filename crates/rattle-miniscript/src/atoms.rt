@@ -1,0 +1,80 @@
+//! Derive the two outcomes from authenticated values, never caller-supplied flags.
+use crate::{Fact, Leaf, Solutions};
+use crate::witness::{missing, ready, unsafe_path};
+
+ghost { use Rattle.rattle_miniscript.specs.Witness as w };
+
+fn key(hashed: bool, fact: &Fact) -> Solutions
+    ensures { result ≡ w.key hashed fact.now }
+{
+    let mut live = Vec::from([fact.value.as_slice().to_vec()]);
+    let mut dead = Vec::from([Vec::<u8>::new()]);
+    if hashed {
+        live.push(fact.extra.as_slice().to_vec());
+        dead.push(fact.extra.as_slice().to_vec());
+    }
+    let sat = if fact.value.is_empty() { missing() } else { ready(true, live) };
+    Solutions { sat, dsat: ready(false, dead) }
+}
+
+fn digest(strict: bool, fact: &Fact) -> Option<Solutions>
+    ensures { result ≡ w.digest strict fact.now }
+{
+    if fact.extra.len() != 32 { return None; }
+    let sat = if fact.value.len() == 32 {
+        ready(false, Vec::from([fact.value.as_slice().to_vec()]))
+    } else {
+        unsafe_path(false)
+    };
+    let dsat = if strict {
+        unsafe_path(false)
+    } else {
+        ready(false, Vec::from([fact.extra.as_slice().to_vec()]))
+    };
+    Some(Solutions { sat, dsat })
+}
+
+fn start(tap: bool) -> Vec<Vec<u8>>
+    ensures { result ≡ w.start tap }
+{
+    if tap { Vec::new() } else { Vec::from([Vec::<u8>::new()]) }
+}
+
+fn multisig(tap: bool, k: usize, n: usize, slots: &[Vec<u8>]) -> Option<Solutions>
+    ensures { result ≡ w.multisig tap k n slots.now }
+{
+    if slots.len() != n || k == 0 || k > n { return None; }
+    let mut left = k;
+    let mut live = start(tap);
+    let mut dead = start(tap);
+    for slot in slots {
+        if !slot.is_empty() {
+            if left == 0 { return None; }
+            left -= 1;
+        }
+        if tap || !slot.is_empty() { live.push(slot.as_slice().to_vec()); }
+        if tap || dead.len() <= k { dead.push(Vec::new()); }
+    }
+    if tap { live.as_mut_slice().reverse(); }
+    let sat = if left == 0 { ready(true, live) } else { missing() };
+    Some(Solutions { sat, dsat: ready(false, dead) })
+}
+
+pub(crate) fn solutions(strict: bool, kind: Leaf, fact: &Fact) -> Option<Solutions>
+    ensures { result ≡ w.solutions strict kind fact.now }
+{
+    let empty = ready(false, Vec::new());
+    match kind {
+        Leaf::Zero => Some(Solutions { sat: missing(), dsat: empty }),
+        Leaf::One => Some(Solutions { sat: empty, dsat: missing() }),
+        Leaf::Time => {
+            let sat = if fact.unlocked { empty } else { missing() };
+            Some(Solutions { sat, dsat: missing() })
+        }
+        Leaf::Hash => digest(strict, fact),
+        Leaf::PkK => Some(key(false, fact)),
+        Leaf::PkH => Some(key(true, fact)),
+        Leaf::Multi(k, n) => multisig(false, k, n, fact.slots.as_slice()),
+        Leaf::MultiA(k, n) => multisig(true, k, n, fact.slots.as_slice()),
+    }
+}
