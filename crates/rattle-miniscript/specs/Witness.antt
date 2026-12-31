@@ -106,13 +106,9 @@ abbrev pub row : Solutions → Row
 row x = [ x.dsat, x.sat ]
 
 abbrev pub read : Row → Option Solutions
-read r = elim (get_elem? r 0) [
-    | none ↦ none
-    | some negative ↦ elim (get_elem? r 1) [
-        | none ↦ none
-        | some positive ↦ some (pair positive negative)
-    ]
-]
+read [] = none
+read (_ ∷ []) = none
+read (negative ∷ positive ∷ _) = some (pair positive negative)
 
 -- At j successes, either j children succeeded before a false child
 -- or j-1 succeeded before a true one. Outside the row there is no path.
@@ -128,10 +124,11 @@ others s (p ∷ ps) k negative =
 
 abbrev pub close : Bool → Row → ℕ → Option Solutions
 close _ [] _ = none
-close s (zero ∷ rest) k = elim (get_elem? (zero ∷ rest) k) [
-    | none ↦ none
-    | some positive ↦ some (pair positive (others s rest k zero))
-]
+close s (zero ∷ rest) k = cond (ltb k (length (zero ∷ rest)))
+    (elim (get_elem? (zero ∷ rest) k) [
+      | none ↦ none
+      | some positive ↦ some (pair positive (others s rest k zero))
+    ]) none
 
 abbrev pub Rows : Type 0
 Rows = List Row

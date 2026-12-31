@@ -3,6 +3,7 @@ mod Witness {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.rattle_miniscript.crate.given {𝓁} as given
 use Rattle.rattle_miniscript.specs.Witness as w
+from std.Bool use false
 from std.List use [], foldl
 from std.Path use ◌≡◌
 

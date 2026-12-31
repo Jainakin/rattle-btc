@@ -185,8 +185,8 @@ fn row(pair: &Solutions) -> Vec<Path>
 fn read(cells: &[Path]) -> Option<Solutions>
     ensures { result ≡ w.read cells.now }
 {
-    let rejected = cells.get(0)?;
-    let accepted = cells.get(1)?;
+    let (rejected, tail) = cells.split_first()?;
+    let (accepted, _) = tail.split_first()?;
     Some(Solutions { sat: copy_value(accepted), dsat: copy_value(rejected) })
 }
 
@@ -211,7 +211,8 @@ fn close(strict: bool, cells: &[Path], k: usize) -> Option<Solutions>
     ensures { result ≡ w.close strict cells.now k }
 {
     let (zero, others) = cells.split_first()?;
-    let accepted = cells.get(k)?;
+    if k >= cells.len() { return None; }
+    let accepted = &cells[k];
     let mut rejected = copy_value(zero);
     let mut left = k;
     for item in others {
