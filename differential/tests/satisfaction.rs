@@ -471,10 +471,9 @@ fn legacy_rejects_malleable_selectors() {
     LEGACY.dsat("dv:1", vec![vec![]]);
 }
 
-#[test]
-fn compact_size_count_changes_the_cheapest_tap_branch() {
+fn tap_keys(n: u16) -> Vec<String> {
     let secp = Secp256k1::new();
-    let keys: Vec<_> = (1..=314)
+    (1..=n)
         .map(|n| {
             vector_key(n)
                 .public_key(&secp)
@@ -482,7 +481,12 @@ fn compact_size_count_changes_the_cheapest_tap_branch() {
                 .0
                 .to_string()
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn compact_size_count_changes_the_cheapest_tap_branch() {
+    let keys = tap_keys(314);
     let expr = format!(
         "or_i(multi_a(1,{}),multi_a(4,{}))",
         keys[..252].join(","),
@@ -494,6 +498,28 @@ fn compact_size_count_changes_the_cheapest_tap_branch() {
     let best = TAP.sat(&expr, &assets);
     assert_eq!((left.len(), serialize(&left).len()), (253, 321));
     assert_eq!((best.len(), serialize(&best).len()), (63, 320));
+}
+
+#[test]
+fn threshold_cost_uses_the_complete_item_count() {
+    let keys = tap_keys(253);
+    let expr = format!(
+        "thresh(1,multi_a(1,{}),altv:multi_a(1,{},{}),autv:pk({}),s:pk({}))",
+        keys[..249].join(","),
+        keys[249],
+        keys[250],
+        keys[251],
+        keys[252]
+    );
+    // K252 wins by one byte before the final empty item, then loses
+    // two bytes to the CompactSize prefix when the count reaches 253.
+    let a = TAP.sign(250);
+    let b = TAP.sign(252);
+    let second = TAP.sat(&expr, std::slice::from_ref(&b));
+    let best = TAP.sat(&expr, &[a.clone(), b]);
+    assert_eq!((second.len(), serialize(&second).len()), (253, 322));
+    assert_eq!((best.len(), serialize(&best).len()), (254, 321));
+    assert!(best.contains(&a));
 }
 
 #[test]
