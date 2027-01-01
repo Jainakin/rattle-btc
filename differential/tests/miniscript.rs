@@ -99,6 +99,19 @@ impl Context {
 }
 
 #[test]
+fn decimal_operands_are_unpadded() {
+    // Same public key and inner expression as the Core regtest comparison.
+    // https://github.com/Jainakin/rattle-btc/pull/24#issuecomment-8235500628
+    let key = "025cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc";
+    Segwitv0.valid(&format!("and_v(v:pk({key}),after(1))"), "Bon");
+    Segwitv0.invalid(&format!("and_v(v:pk({key}),after(01))"));
+    for ctx in ALL {
+        ctx.invalid("older(01)");
+        ctx.invalid("thresh(01,0)");
+    }
+}
+
+#[test]
 fn bip379_edge_cases_and_constructor_types() {
     for ctx in ALL {
         let (a, b) = match ctx {
