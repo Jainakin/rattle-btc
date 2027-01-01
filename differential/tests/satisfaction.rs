@@ -541,6 +541,63 @@ fn cheaper_replacement_keeps_its_own_tie_position() {
 }
 
 #[test]
+fn threshold_tie_prefers_the_smaller_child_delta() {
+    let keys = tap_keys(254);
+    let expr = format!(
+        "thresh(1,multi_a(1,{}),altv:multi_a(2,{},{},{}),autvu:pk({}),altv:multi_a(1,{},{},{}),s:pk({}))",
+        keys[..246].join(","),
+        keys[246],
+        keys[247],
+        keys[248],
+        keys[249],
+        keys[250],
+        keys[251],
+        keys[252],
+        keys[253]
+    );
+    // K247+K248, K250 and K251 add 130, 68 and 66 bytes respectively.
+    // The mandatory K254 empty makes the last two argument stacks tie.
+    let assets = [247, 248, 250, 251].map(|n| TAP.sign(n));
+    let earlier = TAP.sat(&expr, &assets[2..3]);
+    let best = TAP.sat(&expr, &assets);
+    let a = serialize(&earlier);
+    let b = serialize(&best);
+    assert_eq!((a.len(), b.len()), (321, 321));
+    assert_eq!(a[0], 0xfc);
+    assert_eq!(&b[..3], &[0xfd, 0xfd, 0x00]);
+    let mut expected = vec![vec![]; 253];
+    expected[3] = assets[3].clone();
+    expected[6] = vec![1];
+    assert_eq!(best, expected);
+
+    // Both counts use three bytes once the script and control block
+    // are included. Their identical contents cancel in the comparison.
+    let with_suffix = |mut stack: Stack| {
+        stack.extend([vec![], vec![]]);
+        serialize(&stack).len()
+    };
+    assert_eq!(with_suffix(earlier), with_suffix(best) + 2);
+}
+
+#[test]
+fn child_delta_counts_each_child_compact_size() {
+    let keys = tap_keys(314);
+    let expr = format!(
+        "thresh(1,ltv:multi_a(4,{}),altv:multi_a(1,{}))",
+        keys[..62].join(","),
+        keys[62..].join(",")
+    );
+    // The second child's items save two bytes, but its own count costs
+    // two extra bytes. Both deltas are 317, so the first child wins.
+    let assets = [1, 2, 3, 4, 314].map(|n| TAP.sign(n));
+    let second = TAP.sat(&expr, &assets[4..]);
+    let best = TAP.sat(&expr, &assets);
+    assert_eq!((second.len(), serialize(&second).len()), (254, 322));
+    assert_eq!((best.len(), serialize(&best).len()), (64, 322));
+    assert!(assets[..4].iter().all(|sig| best.contains(sig)));
+}
+
+#[test]
 fn unsigned_ambiguity_and_reused_keys() {
     WSH.unavailable("or_i(1,1)", &[]);
     WSH.unavailable("thresh(1,l:1,au:1)", &[]);
