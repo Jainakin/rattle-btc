@@ -228,6 +228,8 @@ struct Path {
     possible: bool,
     usable: bool,
     signed: bool,
+    // Sum of standalone child sizes while a threshold is open.
+    child_cost: u64,
     items: Vec<Vec<u8>>,
 }
 

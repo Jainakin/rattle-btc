@@ -11,13 +11,13 @@ abbrev pub Stack : Type 0
 Stack = List (List ℕ)
 
 abbrev pub absent : Path
-absent = record { possible = false; usable = false; signed = false; items = [] }
+absent = record { possible = false; usable = false; signed = false; child_cost = 0; items = [] }
 
 abbrev pub unsafe_path : Bool → Path
-unsafe_path sig = record { possible = true; usable = false; signed = sig; items = [] }
+unsafe_path sig = record { possible = true; usable = false; signed = sig; child_cost = 0; items = [] }
 
 abbrev pub ready : Bool → Stack → Path
-ready sig xs = record { possible = true; usable = true; signed = sig; items = xs }
+ready sig xs = record { possible = true; usable = true; signed = sig; child_cost = 0; items = xs }
 
 -- The length prefix of each argument through 73 bytes costs one byte.
 abbrev pub add_size : ℕ → List ℕ → ℕ
@@ -28,6 +28,14 @@ prefix n = cond (ltb n 253) 1 (cond (leb n 65535) 3 (cond (leb n 4294967295) 5 9
 
 abbrev pub size : Stack → ℕ
 size xs = foldl add_size (prefix (length xs)) xs
+
+-- Prefer smaller complete stacks. At equal sizes compare signed
+-- threshold choices by child cost, retaining source order on a tie.
+abbrev pub cheaper : Path → Path → Bool
+cheaper a b =
+    let x = size a.items in
+    let y = size b.items in
+    ltb x y || (eqb x y && a.signed && b.signed && ltb a.child_cost b.child_cost)
 
 -- A DONTUSE path still competes with a usable path. Two possible
 -- alternatives without signatures prevent a unique spending witness.
@@ -40,7 +48,7 @@ choose strict a b =
     (cond (strict && not b.signed) b
     (cond (not a.usable) b
     (cond (not b.usable) a
-    (cond (leb (size a.items) (size b.items)) a b)))))))
+    (cond (cheaper b a) b a)))))))
 
 abbrev pub push : Stack → List ℕ → Stack
 push xs x = xs ++ [ x ]
@@ -111,12 +119,28 @@ skip s x = cond (s && x.sat.possible && not x.sat.signed) (discard true x.dsat) 
 abbrev pub single : Path → Cell
 single p = record { best = p; paths = [ p ] }
 
+-- Child sizes include individual count prefixes. Every path for this
+-- prefix of the threshold shares the same all-false cost, so comparing
+-- sums orders paths by their deltas without subtracting signed values.
+abbrev pub scored : Path → ℕ → Path
+scored p n = record {
+    possible = p.possible; usable = p.usable; signed = p.signed; items = p.items; child_cost = n
+}
+
+abbrev pub initial : Path → Cell
+initial p = single (scored p (size p.items))
+
+abbrev pub append_child : Path → Path → Path
+append_child arg p =
+    let n = p.child_cost + size arg.items in
+    scored (join arg p) (cond (leb n 18446744073709551615) n 18446744073709551615)
+
 -- Equal argument counts acquire the same CompactSize prefix under
 -- every extension. Keep distinct counts separate until the last child.
 abbrev pub retain : List Path → Path → List Path → Bool → List Path
 retain [] p out found = cond found out (out ++ [ p ])
 retain (x ∷ xs) p out found = cond (eqb (length x.items) (length p.items))
-    (cond (ltb (size p.items) (size x.items))
+    (cond (cheaper p x)
         (retain xs p out found)
         (retain xs p (out ++ [ x ]) true))
     (retain xs p (out ++ [ x ]) found)
@@ -131,7 +155,7 @@ offer s cell p =
 
 abbrev pub add_paths : Bool → Path → List Path → Cell → Cell
 add_paths _ _ [] acc = acc
-add_paths s arg (p ∷ ps) acc = add_paths s arg ps (offer s acc (join arg p))
+add_paths s arg (p ∷ ps) acc = add_paths s arg ps (offer s acc (append_child arg p))
 
 abbrev pub merge : Bool → Solutions → Cell → Cell → Cell
 merge s x current previous =
@@ -146,7 +170,7 @@ read (_ ∷ []) = none
 read (negative ∷ positive ∷ _) = some (pair positive.best negative.best)
 
 abbrev pub wrapped : Bool → Unary → Solutions → Row
-wrapped s Unary.ThreshStart x = [ single x.dsat, single (skip s x), single x.sat ]
+wrapped s Unary.ThreshStart x = [ single x.dsat, initial (skip s x), initial x.sat ]
 wrapped s kind x = row (wrap s kind x)
 
 -- At j successes, either j children succeeded before a false child
@@ -172,7 +196,7 @@ close _ (_ ∷ []) _ = none
 close s (zero ∷ masked ∷ rest) k = cond (ltb k (length (masked ∷ rest)))
     (elim (get_elem? (masked ∷ rest) k) [
       | none ↦ none
-      | some positive ↦ some (pair positive.best (others s rest k zero.best))
+      | some positive ↦ some (pair (scored positive.best 0) (others s rest k zero.best))
     ]) none
 
 abbrev pub Rows : Type 0

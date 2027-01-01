@@ -13,19 +13,19 @@ fn copy_value<T: Clone + ExactClone>(item: &T) -> T
 pub(crate) fn missing() -> Path
     ensures { result ≡ w.absent }
 {
-    Path { possible: false, usable: false, signed: false, items: Vec::new() }
+    Path { possible: false, usable: false, signed: false, child_cost: 0, items: Vec::new() }
 }
 
 pub(crate) fn unsafe_path(signed: bool) -> Path
     ensures { result ≡ w.unsafe_path signed }
 {
-    Path { possible: true, usable: false, signed, items: Vec::new() }
+    Path { possible: true, usable: false, signed, child_cost: 0, items: Vec::new() }
 }
 
 pub(crate) fn ready(signed: bool, items: Vec<Vec<u8>>) -> Path
     ensures { result ≡ w.ready signed items }
 {
-    Path { possible: true, usable: true, signed, items }
+    Path { possible: true, usable: true, signed, child_cost: 0, items }
 }
 
 fn add_size(n: usize, item: &[u8]) -> usize
@@ -46,8 +46,24 @@ fn size(items: &[Vec<u8>]) -> usize
     n
 }
 
+fn cheaper(a: &Path, b: &Path) -> bool
+    ensures { result ≡ w.cheaper a.now b.now }
+{
+    let x = size(a.items.as_slice());
+    let y = size(b.items.as_slice());
+    x < y || (x == y && a.signed && b.signed && a.child_cost < b.child_cost)
+}
+
 pub(crate) fn choose(strict: bool, a: &Path, b: &Path) -> Path
     ensures selection { result ≡ w.choose strict a.now b.now }
+    ensures signed_tie {
+        a.now.possible ≡ true → b.now.possible ≡ true →
+        a.now.usable ≡ true → b.now.usable ≡ true →
+        a.now.signed ≡ true → b.now.signed ≡ true →
+        w.size a.now.items ≡ w.size b.now.items →
+        (b.now.child_cost < a.now.child_cost → result ≡ b.now)
+        × (a.now.child_cost ≤ b.now.child_cost → result ≡ a.now)
+    }
     ensures unambiguous {
         strict ≡ true → a.now.possible ≡ true → b.now.possible ≡ true
         → a.now.signed ≡ false → b.now.signed ≡ false → result.usable ≡ false
@@ -60,7 +76,7 @@ pub(crate) fn choose(strict: bool, a: &Path, b: &Path) -> Path
     if strict && !b.signed { return copy_value(b); }
     if !a.usable { return copy_value(b); }
     if !b.usable { return copy_value(a); }
-    if size(a.items.as_slice()) <= size(b.items.as_slice()) { copy_value(a) } else { copy_value(b) }
+    if cheaper(b, a) { copy_value(b) } else { copy_value(a) }
 }
 
 // Join the right child's arguments below the left child's. The left
@@ -215,6 +231,31 @@ fn single(p: &Path) -> Cell
     Cell { best: copy_value(p), paths: Vec::from([copy_value(p)]) }
 }
 
+fn scored(mut path: Path, cost: u64) -> Path
+    ensures { result ≡ w.scored path cost }
+{
+    path.child_cost = cost;
+    path
+}
+
+// The all-false baseline is common to every candidate in a row.
+// Sum the chosen child sizes, including each child's CompactSize count.
+fn initial(p: &Path) -> Cell
+    ensures { result ≡ w.initial p.now }
+{
+    single(&scored(copy_value(p), size(p.items.as_slice()) as u64))
+}
+
+fn append_child(arg: &Path, p: &Path) -> Path
+    ensures { result ≡ w.append_child arg.now p.now }
+{
+    let cost = match p.child_cost.checked_add(size(arg.items.as_slice()) as u64) {
+        Some(total) => total,
+        None => u64::MAX,
+    };
+    scored(concat(arg, p), cost)
+}
+
 fn retain(paths: &[Path], p: &Path) -> Vec<Path>
     ensures { result ≡ w.retain paths.now p.now [] false }
 {
@@ -224,7 +265,7 @@ fn retain(paths: &[Path], p: &Path) -> Vec<Path>
         if path.items.len() == p.items.len() {
             // A cheaper newcomer keeps its position after earlier paths.
             // Replacing in place would change the winner of a later tie.
-            if size(p.items.as_slice()) < size(path.items.as_slice()) { continue; }
+            if cheaper(p, path) { continue; }
             found = true;
         }
         out.push(copy_value(path));
@@ -247,7 +288,7 @@ fn extend_paths(strict: bool, arg: &Path, source: &Cell, mut acc: Cell) -> Cell
     ensures { result ≡ w.add_paths strict arg.now source.now.paths acc }
 {
     for path in source.paths.as_slice() {
-        acc = offer(strict, &acc, &concat(arg, path));
+        acc = offer(strict, &acc, &append_child(arg, path));
     }
     acc
 }
@@ -263,7 +304,7 @@ fn wrapped(strict: bool, kind: Unary, child: &Solutions) -> Vec<Cell>
     ensures { result ≡ w.wrapped strict kind child.now }
 {
     if let Unary::ThreshStart = kind {
-        return Vec::from([single(&child.dsat), single(&skip(strict, child)), single(&child.sat)]);
+        return Vec::from([single(&child.dsat), initial(&skip(strict, child)), initial(&child.sat)]);
     }
     row(&wrap(strict, kind, child))
 }
@@ -297,7 +338,8 @@ fn close(strict: bool, cells: &[Cell], k: usize) -> Option<Solutions>
         if left != 1 { rejected = choose(strict, &rejected, &discard(strict, &item.best)); }
         if left > 0 { left -= 1; }
     }
-    Some(Solutions { sat: copy_value(&accepted.best), dsat: rejected })
+    // A nested threshold contributes its completed stack as one child.
+    Some(Solutions { sat: scored(copy_value(&accepted.best), 0), dsat: rejected })
 }
 
 fn combine(strict: bool, kind: Binary, x: &[Cell], y: &[Cell]) -> Option<Vec<Cell>>
