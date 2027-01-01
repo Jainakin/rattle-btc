@@ -2,6 +2,8 @@
 
 mod assemble;
 mod budget;
+mod checksum;
+pub use checksum::descriptor_checksum;
 mod literal;
 mod planner;
 mod policy;

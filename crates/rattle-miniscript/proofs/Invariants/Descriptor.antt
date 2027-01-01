@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Descriptor {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_miniscript.crate.given {𝓁} as given
+from Rattle.rattle_miniscript.specs.Checksum use step
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub checksum-residue : given.checksum-residue-given
+checksum-residue = record {
+    loop-symbol = λ now. foldl step now.state now.symbol-iterator ≡ foldl step 1 now.symbols.now;
+}

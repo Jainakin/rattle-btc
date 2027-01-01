@@ -4,3 +4,4 @@ pub mod Semantics
 pub mod Budget
 pub mod Assembly
 pub mod Witness
+pub mod Checksum

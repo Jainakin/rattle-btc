@@ -55,6 +55,7 @@ fn witness(tag: u8, bytes: &[u8]) -> Option<Vec<u8>> {
 
 fn check(request: &[u8]) -> Option<Vec<u8>> {
     let (tag, text) = request.split_first()?;
+    if *tag == 11 { return Some(rattle_miniscript::descriptor_checksum(text)?.to_vec()); }
     if *tag >= 7 { return witness(*tag, text); }
     if *tag >= 3 {
         let ctx = match *tag {

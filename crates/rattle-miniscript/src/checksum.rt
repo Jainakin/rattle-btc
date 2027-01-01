@@ -1,0 +1,92 @@
+//! BIP 380. Compute on the original spelling, before key derivation.
+ghost { use Rattle.rattle_miniscript.specs.Checksum as check };
+ghost { use Rattle.rattle_bitcoin.specs.Bech32 as bech };
+
+const INPUT: &[u8; 95] = b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ ";
+const OUTPUT: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+
+fn position(byte: u8) -> Option<u8>
+    ensures { elim result [ Some n ↦ n < 95 | None ↦ ⊤ ] }
+{
+    if byte == b'#' { return None; }
+    for i in 0..95 {
+        if INPUT[i] == byte { return Some(i as u8); }
+    }
+    None
+}
+
+fn feedback(value: u64, top: u64, mask: u64, generator: u64) -> u64
+    ensures { result ≡ bech.feedback value top mask generator }
+{
+    if top & mask == 0 { value } else { value ^ generator }
+}
+
+fn step(state: u64, word: u8) -> u64
+    ensures { result ≡ check.step state word }
+{
+    let top = state >> 35;
+    let shifted = (state & 0x7ffffffff) << 5;
+    let a = feedback(shifted ^ word as u64, top, 1, 0xf5dee51989);
+    let b = feedback(a, top, 2, 0xa9fdca3312);
+    let c = feedback(b, top, 4, 0x1bab10e32d);
+    let d = feedback(c, top, 8, 0x3706b1677a);
+    feedback(d, top, 16, 0x644d626ffd)
+}
+
+fn residue(symbols: &[u8]) -> u64
+    ensures final_xor { result ≡ check.residue symbols.now }
+{
+    let mut state = 1u64;
+    for &symbol in symbols {
+        state = step(state, symbol);
+    }
+    state
+}
+
+/// Compute the eight ASCII checksum bytes of a body without a # suffix.
+/// This checks the alphabet independently of the descriptor grammar.
+pub fn descriptor_checksum(body: &[u8]) -> Option<[u8; 8]> {
+    let mut words = Vec::new();
+    let mut group = 0u8;
+    let mut count = 0u8;
+    for &byte in body {
+        let p = position(byte)?;
+        words.push(p % 32);
+        group = group.checked_mul(3)?.checked_add(p / 32)?;
+        count = count.checked_add(1)?;
+        if count == 3 {
+            words.push(group);
+            count = 0;
+            group = 0;
+        }
+    }
+    if count != 0 { words.push(group); }
+    words.extend_from_bytes(&[0; 8]);
+    let check = residue(words.as_slice());
+    let mut out = [0u8; 8];
+    for i in 0..8 {
+        out[i] = OUTPUT[((check >> (35 - 5 * i)) % 32) as usize];
+    }
+    Some(out)
+}
+
+pub(crate) fn split(text: &[u8]) -> Option<(&[u8], [u8; 8])>
+    ensures suffix {
+        elim result [
+          | Some p ↦ (text.now ≡ p.0.now) ⊎ (text.now ≡ p.0.now ++ (35 ∷ p.1))
+          | None ↦ ⊤
+        ]
+    }
+{
+    for i in 0..text.len() {
+        if text[i] == b'#' {
+            let (body, tail) = text.split_at(i);
+            let (sep, suffix) = tail.split_first()?;
+            if *sep != b'#' { return None; }
+            let expected = descriptor_checksum(body)?;
+            if !crate::same_bytes(suffix, &expected) { return None; }
+            return Some((body, expected));
+        }
+    }
+    Some((text, descriptor_checksum(text)?))
+}

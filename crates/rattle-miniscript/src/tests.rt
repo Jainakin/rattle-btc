@@ -9,6 +9,20 @@ fn checks(ctx: Context, input: &[u8], expected: Ty) -> bool {
 }
 
 #[test]
+fn bip380_checksum() -> u8 {
+    let Some((body, sum)) = crate::checksum::split(b"raw(deadbeef)#89f8spxm") else { return 1; };
+    if body != b"raw(deadbeef)" || &sum != b"89f8spxm" { return 2; }
+    if crate::checksum::split(body).is_none()
+        || crate::checksum::split(b"raw(deadbeef)#").is_some()
+        || crate::checksum::split(b"raw(deadbeef)#89f8spxmx").is_some()
+        || crate::checksum::split(b"raw(deadbeef)#89f8spx").is_some()
+        || crate::checksum::split(b"raw(deedbeef)#89f8spxm").is_some()
+        || crate::checksum::split(b"raw(deedbeef)##9f8spxm").is_some()
+        || crate::descriptor_checksum(&[0xff]).is_some() { return 3; }
+    0
+}
+
+#[test]
 fn minimal_if() -> u8 {
     let text = b"dv:older(144)";
     let nested = b"thresh(1,dv:older(144),a:0)";

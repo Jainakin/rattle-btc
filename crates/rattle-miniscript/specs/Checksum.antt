@@ -1,0 +1,17 @@
+from Prim.Native.Nat use bit_and, bit_xor, ℕ, ◌%◌, ◌*◌, ◌/◌, ◌^◌
+from Rattle.rattle_bitcoin.specs.Bech32 use feedback
+from std.List use List, foldl
+
+-- BIP 380 uses a 40-bit register with five feedback polynomials.
+unfoldable pub step : ℕ → ℕ → ℕ
+step state word =
+    let top = state / 2 ^ 35 in
+    let shifted = (bit_and state 0x7ffffffff * 2 ^ 5) % 2 ^ 64 in
+    let a = feedback (bit_xor shifted word) top 1 0xf5dee51989 in
+    let b = feedback a top 2 0xa9fdca3312 in
+    let c = feedback b top 4 0x1bab10e32d in
+    let d = feedback c top 8 0x3706b1677a in
+    feedback d top 16 0x644d626ffd
+
+abbrev pub residue : List ℕ → ℕ
+residue symbols = bit_xor (foldl step 1 symbols) 1
