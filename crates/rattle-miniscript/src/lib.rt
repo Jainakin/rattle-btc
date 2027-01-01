@@ -2,13 +2,22 @@
 
 mod assemble;
 mod budget;
+mod checksum;
+mod descriptor;
+mod emit;
+mod expand;
+mod keys;
 mod literal;
 mod planner;
 mod policy;
 mod policy_parse;
 mod rules;
 mod syntax;
+mod tree;
 mod typing;
+
+pub use checksum::descriptor_checksum;
+use rattle_bitcoin::{Address, Network};
 
 ghost { use Rattle.rattle_miniscript.specs.Program as program };
 ghost { use Rattle.rattle_miniscript.specs.Budget as limits };
@@ -272,4 +281,48 @@ impl Witness {
     {
         self.items.as_slice()
     }
+}
+
+/// A resolved key in source order. The optional origin is a four-byte
+/// fingerprint followed by little-endian BIP 32 child numbers.
+#[derive(Drop)]
+pub struct DescriptorKey {
+    pub key: Vec<u8>,
+    pub origin: Vec<u8>,
+    pub ranged: bool,
+}
+
+/// One occurrence in a BIP 386 tree. Equal scripts can have different paths.
+#[derive(Drop)]
+pub struct TapLeaf {
+    pub program: Miniscript,
+    pub script: Vec<u8>,
+    pub control: Vec<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct Derivation {
+    network: Network,
+    index: u32,
+}
+
+#[derive(Drop)]
+struct Output {
+    bare: Vec<u8>,
+    address: Option<Address>,
+    redeem: Vec<u8>,
+    witness: Vec<u8>,
+    program: Option<Miniscript>,
+    root: Option<[u8; 32]>,
+    leaves: Vec<TapLeaf>,
+}
+
+/// A public descriptor resolved at a single, non-hardened child index.
+#[derive(Drop)]
+pub struct Descriptor {
+    body: Vec<u8>,
+    checksum: [u8; 8],
+    source: Derivation,
+    keys: Vec<DescriptorKey>,
+    output: Output,
 }

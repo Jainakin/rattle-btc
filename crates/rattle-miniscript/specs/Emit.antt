@@ -1,0 +1,45 @@
+from Prim.Native.Nat use ℕ
+from Rattle.rattle_miniscript.specs.Semantics use Bytes
+from Rattle.rattle_miniscript.types use Binary, Unary
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- The prefix includes all pushed data. Only a separate opcode can fuse.
+abbrev pub Fragment : Type 0
+Fragment = Bytes × Option ℕ
+
+abbrev pub finish : Fragment → Bytes
+finish x = elim x.1 [ none ↦ x.0 | some op ↦ x.0 ++ [ op ] ]
+
+abbrev pub verify : Fragment → Bytes
+verify x = elim x.1 [
+  | none ↦ x.0 ++ [ 105 ]
+  | some op ↦ cond (eqb op 172) (x.0 ++ [ 173 ])
+      (cond (eqb op 174) (x.0 ++ [ 175 ])
+        (cond (eqb op 135) (x.0 ++ [ 136 ])
+          (cond (eqb op 156) (x.0 ++ [ 157 ]) ((x.0 ++ [ op ]) ++ [ 105 ]))))
+]
+
+abbrev pub wrap : Unary → Fragment → Fragment
+wrap Unary.Alt x = ([ 107 ] ++ finish x, some 108)
+wrap Unary.Swap x = ([ 124 ] ++ x.0, x.1)
+wrap Unary.Check x = (finish x, some 172)
+wrap Unary.DupIf x = ([ 118, 99 ] ++ finish x, some 104)
+wrap Unary.Verify x = (verify x, none)
+wrap Unary.NonZero x = ([ 130, 146, 99 ] ++ finish x, some 104)
+wrap Unary.ZeroNotEqual x = (finish x, some 146)
+wrap Unary.ThreshStart x = x
+
+abbrev pub pair : Binary → Bytes → Fragment → Fragment
+pair Binary.AndV x y = (x ++ y.0, y.1)
+pair Binary.AndB x y = (x ++ finish y, some 154)
+pair Binary.OrB x y = (x ++ finish y, some 155)
+pair Binary.OrC x y = ((x ++ [ 100 ]) ++ finish y, some 104)
+pair Binary.OrD x y = ((x ++ [ 115, 100 ]) ++ finish y, some 104)
+pair Binary.OrI x y = ((([ 99 ] ++ x) ++ [ 103 ]) ++ finish y, some 104)
+pair Binary.ThreshAdd x y = (x ++ finish y, some 147)
+
+abbrev pub andor : Bytes → Bytes → Bytes → Fragment
+andor x y z = ((((x ++ [ 100 ]) ++ z) ++ [ 103 ]) ++ y, some 104)

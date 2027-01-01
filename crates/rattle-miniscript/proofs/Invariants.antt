@@ -1,7 +1,11 @@
 pub mod Program
 pub mod Assembly
 pub mod Witness
+pub mod Descriptor
+pub mod Keys
 
 pub from Program use *
 pub from Assembly use *
 pub from Witness use *
+pub from Descriptor use *
+pub from Keys use *

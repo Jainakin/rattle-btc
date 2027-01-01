@@ -7,6 +7,7 @@ from pathlib import Path
 from struct import pack
 import subprocess
 import sys
+from typing import NamedTuple
 
 import smoke
 import spends
@@ -70,35 +71,145 @@ def stack(*items):
     return bytes([len(items)]) + b"".join(short_field(item) for item in items)
 
 
-def check_spend(rpc, binary, fragment, desc, coinbase, locktime=100, sequence=100):
+class Derived(NamedTuple):
+    desc: str
+    program: bytes
+    address: str
+    redeem: bytes
+    witness: bytes
+    root: bytes
+    leaves: list[tuple[bytes, bytes]]
+
+
+def derive(rpc, binary, body, index=0):
+    info = json.loads(rpc("getdescriptorinfo", body))
+    desc = f"{body}#{info['checksum']}"
+    reply = run(binary, b"\x0c", pack("<BI", 3, index) + desc.encode("ascii"))
+    # All fields in these fixtures use one-byte CompactSize.
+    fields = []
+    rest = reply[1:]
+    for _ in range(reply[0]):
+        end = 1 + rest[0]
+        fields.append(rest[1:end])
+        rest = rest[end:]
+    if stack(*fields) != reply:
+        raise RuntimeError(f"malformed descriptor fields for {desc}")
+    checksum, program, address, redeem, witness, root, *leaves = fields
+    if (checksum != info["checksum"].encode("ascii")
+            or run(binary, b"\x0b", body.encode("ascii")) != checksum):
+        raise RuntimeError(f"wrong checksum for {desc}")
+
+    if body.startswith(("pk(", "multi(", "sortedmulti(")):
+        # Bare descriptors have no address. Ask Core to mine the script directly.
+        (block,) = json.loads(rpc("generatetodescriptor", "1", desc))
+        coinbase = json.loads(rpc("getblock", block, "2"))["tx"][0]
+        expected = coinbase["vout"][0]["scriptPubKey"]["hex"]
+        destination = ""
+    else:
+        args = [json.dumps([index, index])] if info["isrange"] else []
+        (destination,) = json.loads(rpc("deriveaddresses", desc, *args))
+        expected = json.loads(rpc("validateaddress", destination))["scriptPubKey"]
+    if program.hex() != expected or address.decode("ascii") != destination:
+        raise RuntimeError(f"Core expected {expected} and {destination} for {desc} at {index}")
+    return Derived(desc, program, destination, redeem, witness, root,
+                   list(zip(leaves[::2], leaves[1::2], strict=True)))
+
+
+def check_descriptors(rpc, binary):
+    a, b = spends.G, TWO_G
+    for body in (f"pk({a})", f"pkh({a})", f"wpkh({a})", f"sh(wpkh({a}))",
+                 f"multi(2,{b},{a})", f"tr({INTERNAL})"):
+        derive(rpc, binary, body)
+
+    # BIP 383, BSD-2-Clause (vectors/BIP-NOTICES). The two keys encode the same point.
+    # https://github.com/bitcoin/bips/blob/a7f91321f25b5be8d93e901775621c21519e80b7/bip-0383.mediawiki#L76-L83
+    compressed = "03" + INTERNAL
+    uncompressed = "04" + INTERNAL + "5b8dec5235a0fa8722476c7709c02559e3aa73aa03918ba2d492eea75abea235"
+    mixed = f"sortedmulti(1,{uncompressed},{compressed})"
+    expected = bytes.fromhex(f"5121{compressed}41{uncompressed}52ae")
+    bare = derive(rpc, binary, mixed)
+    wrapped = derive(rpc, binary, f"sh({mixed})")
+    if bare.program != expected or wrapped.redeem != expected:
+        raise RuntimeError("BIP 383 requires the compressed key first")
+
+    # The two public keys on line 80 with the regtest extended-key version.
+    first = "tpubDEnoLuPdBep9bzw5LoGYpsxUQYheRQ9gcgrJhJEcdKFB9cWQRyYmkCyRoTqeD4tJYiVVgt6A3rN6rWn9RYhR9sBsGxji29LYWHuKKbdb1ev"
+    second = "tpubD8kCEZazE4vQhtmRjxmDDXFfyaL6vVX7k3pASqf3xX1J7Rzc5HLVzbtLvsgVDxERNiEJ8dibuSVCN1dxwex371qgPzhkGeMAzKe8T7ivSof"
+    body = f"wsh(sortedmulti(2,[d34db33f/111h/222]{first}/*,[01020304]{second}/0/0/*))"
+    for index in (0, 1, 2, 0x7fffffff):
+        derived = derive(rpc, binary, body, index)
+        # Ask Core to annotate a synthetic 10,000-satoshi output, without a wallet.
+        inputs = json.dumps([{"txid": "11" * 32, "vout": 0}])
+        outputs = json.dumps([{derived.address: str(Decimal(10_000) / spends.COIN)}])
+        psbt = rpc("createpsbt", inputs, outputs).strip()
+        scan = [{"desc": derived.desc, "range": [index, index]}]
+        updated = rpc("utxoupdatepsbt", psbt, json.dumps(scan)).strip()
+        (output,) = json.loads(rpc("decodepsbt", updated))["outputs"]
+        paths = {(key["master_fingerprint"], key["path"]): bytes.fromhex(key["pubkey"])
+                 for key in output["bip32_derivs"]}
+        expected_keys = stack(
+            b"\x01",
+            paths["d34db33f", f"m/111h/222/{index}"],
+            bytes.fromhex("d34db33f") + pack("<III", 0x80000000 | 111, 222, index),
+            paths["01020304", f"m/0/0/{index}"],
+            bytes.fromhex("01020304") + pack("<III", 0, 0, index),
+        )
+        request = pack("<BI", 3, index) + derived.desc.encode("ascii")
+        if (run(binary, b"\x0d", request) != expected_keys
+                or derived.witness.hex() != output["witness_script"]["hex"]):
+            raise RuntimeError(f"wrong BIP 383 keys, origins or witness script at {index}")
+
+    wrong = wrapped.desc[:-1] + ("q" if wrapped.desc[-1] != "q" else "p")
+    reject(binary, b"\x0c", pack("<BI", 3, 0) + wrong.encode("ascii"), "changed checksum")
+    try:
+        rpc("getdescriptorinfo", wrong, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode != 5 or b"checksum" not in exc.stderr.lower():
+            raise
+    else:
+        raise RuntimeError("Core accepted a changed descriptor checksum")
+    print("Core matched descriptor checksums, scripts, addresses and BIP 383 key ordering and paths")
+
+
+def check_spend(rpc, binary, fragment, derived, coinbase, locktime=100, sequence=100):
     adapters = Path(binary).parent.parent
     output = coinbase["vout"][0]
     if output["value"] * spends.COIN != spends.SUBSIDY:
         raise RuntimeError("expected a 50 BTC regtest coinbase")
-    program = bytes.fromhex(output["scriptPubKey"]["hex"])
+    program = derived.program
+    if output["scriptPubKey"]["hex"] != program.hex():
+        raise RuntimeError(f"wrong coinbase script for {derived.desc}")
     # Spend input zero and return the subsidy less 1,000 satoshis to the same script.
     outpoint = bytes.fromhex(coinbase["txid"])[::-1] + bytes(4)
     payment = pack("<Q", spends.SUBSIDY - spends.FEE) + short_field(program)
-    body = b"\x01" + outpoint + b"\x00" + pack("<I", sequence) + b"\x01" + payment
-    tx = pack("<i", 2) + body + pack("<I", locktime)
+    tail = pack("<I", sequence) + b"\x01" + payment
+    tx = pack("<i", 2) + b"\x01" + outpoint + b"\x00" + tail + pack("<I", locktime)
 
-    # Core supplies the script and single-leaf control block without a wallet.
+    # Compare Core's PSBT metadata, then use Rattle's scripts in the transaction.
     base = rpc("converttopsbt", tx.hex()).strip()
-    updated = rpc("utxoupdatepsbt", base, json.dumps([desc])).strip()
+    updated = rpc("utxoupdatepsbt", base, json.dumps([derived.desc])).strip()
     (txin,) = json.loads(rpc("decodepsbt", updated))["inputs"]
+    paths = [(bytes.fromhex(leaf["script"]), bytes.fromhex(control))
+             for leaf in txin.get("taproot_scripts", []) for control in leaf["control_blocks"]]
+    if (sorted(paths) != sorted(derived.leaves)
+            or txin.get("taproot_merkle_root", "") != derived.root.hex()
+            or txin.get("redeem_script", {}).get("hex", "") != derived.redeem.hex()
+            or txin.get("witness_script", {}).get("hex", "") != derived.witness.hex()):
+        raise RuntimeError(f"Core's spending data differs for {derived.desc}")
+    script_sig = short_field(derived.redeem) if derived.redeem else b""
+    body = b"\x01" + outpoint + short_field(script_sig) + tail
     amount = pack("<Q", spends.SUBSIDY)
-    tap = desc.startswith("tr(")
+    tap = derived.desc.startswith("tr(")
     if tap:
-        (leaf,) = txin["taproot_scripts"]
-        (control,) = leaf["control_blocks"]
-        script = bytes.fromhex(leaf["script"])
-        suffix = (script, bytes.fromhex(control))
-        leaf_hash = run(adapters / "taproot/taproot", b"l", bytes([leaf["leaf_ver"]]) + script)
+        # The signed multi_a leaf is last in source order in both Tap fixtures.
+        script, control = derived.leaves[-1]
+        suffix = (script, control)
+        leaf_hash = run(adapters / "taproot/taproot", b"l", b"\xc0" + script)
         # SIGHASH_DEFAULT, one prevout, no annex, no OP_CODESEPARATOR.
         fields = b"\x01" + amount + short_field(program) + b"\x00" + leaf_hash + b"\xff" * 4
         flag = 0
     else:
-        script = bytes.fromhex(txin["witness_script"]["hex"])
+        script = derived.witness
         suffix = (script,)
         fields = amount + script
         flag = 1  # SIGHASH_ALL
@@ -116,9 +227,9 @@ def check_spend(rpc, binary, fragment, desc, coinbase, locktime=100, sequence=10
         compact = run(signer, b"S", key + digest)
         return run(adapters / "der/der", b"E", compact + bytes([flag]))
 
-    def submit(witness, valid):
-        full = bytes([witness[0] + len(suffix)]) + witness[1:]
-        full += b"".join(short_field(item) for item in suffix)
+    def submit(witness, valid, commitment=suffix):
+        full = bytes([witness[0] + len(commitment)]) + witness[1:]
+        full += b"".join(short_field(item) for item in commitment)
         raw = tx[:4] + b"\x00\x01" + body + full + tx[-4:]
         (result,) = json.loads(rpc("testmempoolaccept", json.dumps([raw.hex()])), parse_float=Decimal)
         if valid:
@@ -157,6 +268,12 @@ def check_spend(rpc, binary, fragment, desc, coinbase, locktime=100, sequence=10
     submit(witness, True)
     reject(binary, b"\x09", request + changed, f"mutated witness for {fragment}")
     submit(changed, False)
+    if tap:
+        submit(witness, False, (script, bytes([control[0] ^ 1]) + control[1:]))
+        if len(control) > 33:
+            submit(witness, False, (script, control[:-1] + bytes([control[-1] ^ 1])))
+    else:
+        submit(witness, False, (script[:-1] + bytes([script[-1] ^ 1]),))
 
 
 PREIMAGE = bytes(range(32))
@@ -167,17 +284,22 @@ def check_spends(rpc, binary):
     a, c, b = spends.G, THREE_G, TWO_G
     locked = f"and_v(v:after(100),and_v(v:older(100),and_v(v:sha256({sha256(PREIMAGE).hexdigest()}),pk({a}))))"
     funded = []
-    for fragment in (
-        locked,
-        f"thresh(2,pk({a}),s:pk({c}),s:pk({b}))",
-        f"multi(2,{a},{c},{b})",
-        f"multi_a(2,{a[2:]},{c[2:]},{b[2:]})",
+    threshold = f"thresh(2,pk({a}),s:pk({c}),s:pk({b}))"
+    multi = f"multi(2,{a},{c},{b})"
+    tap = f"multi_a(2,{a[2:]},{c[2:]},{b[2:]})"
+    tree = f"{{pk({KEY_A[2:]}),{{pk({KEY_B[2:]}),{tap}}}}}"
+    for fragment, body in (
+        (locked, f"wsh({locked})"),
+        (threshold, f"wsh({threshold})"),
+        (multi, f"wsh({multi})"),
+        (tap, f"tr({INTERNAL},{tap})"),
+        (f"multi(2,{a},{b},{c})", f"sh(wsh(sortedmulti(2,{c},{b},{a})))"),
+        (tap, f"tr({INTERNAL},{tree})"),
     ):
-        desc = f"tr({INTERNAL},{fragment})" if fragment.startswith("multi_a(") else f"wsh({fragment})"
-        desc = json.loads(rpc("getdescriptorinfo", desc))["descriptor"]
-        (block,) = json.loads(rpc("generatetodescriptor", "1", desc))
+        derived = derive(rpc, binary, body)
+        (block,) = json.loads(rpc("generatetodescriptor", "1", derived.desc))
         coinbase = json.loads(rpc("getblock", block, "2"), parse_float=Decimal)["tx"][0]
-        funded.append((fragment, desc, coinbase))
+        funded.append((fragment, derived, coinbase))
     rpc("generatetodescriptor", "100", "raw(51)")
 
     for case in funded:
@@ -186,13 +308,14 @@ def check_spends(rpc, binary):
     check_spend(rpc, binary, *funded[0], sequence=99)
     if json.loads(rpc("getrawmempool")):
         raise RuntimeError("expected the regtest mempool to stay empty")
-    print("Core accepted Rattle WSH and Tap spends and rejected mutations, dissatisfactions and early spends")
+    print("Core accepted Rattle WSH, nested sortedmulti and Tap spends and rejected mutated or early spends")
 
 
 def check(rpc, binary):
     check_context(rpc, binary, 1)
     check_context(rpc, binary, 2)
     print("Core and Rattle matched wsh and tr Miniscript aliases, thresholds and type failures")
+    check_descriptors(rpc, binary)
     check_spends(rpc, binary)
 
 
