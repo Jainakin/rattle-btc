@@ -101,10 +101,26 @@ impl Descriptor {
         Some(Self { body: body.to_vec(), checksum, source, keys, output })
     }
 
-    pub fn body(&self) -> &[u8] { self.body.as_slice() }
-    pub fn checksum(&self) -> [u8; 8] { self.checksum }
-    pub fn network(&self) -> Network { self.source.network }
-    pub fn index(&self) -> u32 { self.source.index }
+    pub fn body(&self) -> &[u8]
+        ensures { result.now ≡ self.now.body }
+    {
+        self.body.as_slice()
+    }
+    pub fn checksum(&self) -> [u8; 8]
+        ensures { result ≡ self.now.checksum }
+    {
+        self.checksum
+    }
+    pub fn network(&self) -> Network
+        ensures { result ≡ self.now.source.network }
+    {
+        self.source.network
+    }
+    pub fn index(&self) -> u32
+        ensures { result ≡ self.now.source.index }
+    {
+        self.source.index
+    }
 
     pub fn is_ranged(&self) -> bool {
         for key in self.keys.as_slice() {
@@ -114,7 +130,11 @@ impl Descriptor {
     }
 
     /// Keys remain in source order even for sortedmulti.
-    pub fn keys(&self) -> &[DescriptorKey] { self.keys.as_slice() }
+    pub fn keys(&self) -> &[DescriptorKey]
+        ensures { result.now ≡ self.now.keys }
+    {
+        self.keys.as_slice()
+    }
 
     pub fn script_pubkey(&self) -> Vec<u8>
         ensures {
@@ -140,12 +160,28 @@ impl Descriptor {
     }
 
     /// These slices are empty for descriptors without the respective layer.
-    pub fn redeem_script(&self) -> &[u8] { self.output.redeem.as_slice() }
-    pub fn witness_script(&self) -> &[u8] { self.output.witness.as_slice() }
+    pub fn redeem_script(&self) -> &[u8]
+        ensures { result.now ≡ self.now.output.redeem }
+    {
+        self.output.redeem.as_slice()
+    }
+    pub fn witness_script(&self) -> &[u8]
+        ensures { result.now ≡ self.now.output.witness }
+    {
+        self.output.witness.as_slice()
+    }
 
     /// Resolved fragment for pk, multisig and wsh, including their sh wrappers.
     pub fn program(&self) -> Option<&Miniscript> { self.output.program.as_ref() }
 
-    pub fn merkle_root(&self) -> Option<[u8; 32]> { self.output.root }
-    pub fn leaves(&self) -> &[TapLeaf] { self.output.leaves.as_slice() }
+    pub fn merkle_root(&self) -> Option<[u8; 32]>
+        ensures { result ≡ self.now.output.root }
+    {
+        self.output.root
+    }
+    pub fn leaves(&self) -> &[TapLeaf]
+        ensures { result.now ≡ self.now.output.leaves }
+    {
+        self.output.leaves.as_slice()
+    }
 }
