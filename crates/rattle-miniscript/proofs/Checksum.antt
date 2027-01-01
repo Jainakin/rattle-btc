@@ -1,0 +1,20 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Checksum {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_miniscript.crate.needs {𝓁} as needs
+from native.List use take-append-drop
+from Rattle.rattle_bitcoin.specs.Bech32 use feedback
+from Rattle.rattle_miniscript.specs.Checksum use step
+
+pub checksum-feedback-returns : needs.checksum-feedback-returns-goal
+unfolding feedback
+checksum-feedback-returns known = grind_qf
+
+pub checksum-step-returns : needs.checksum-step-returns-goal
+unfolding step
+checksum-step-returns known = grind_qf
+
+pub checksum-split-returns-then-text-eq35-clause-suffix :
+    needs.checksum-split-returns-then-text-eq35-clause-suffix-goal
+checksum-split-returns-then-text-eq35-clause-suffix known =
+    grind_qf (take-append-drop known.loop-i.i known.args.text.now)

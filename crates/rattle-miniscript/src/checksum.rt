@@ -40,7 +40,7 @@ fn residue(symbols: &[u8]) -> u64
     for &symbol in symbols {
         state = step(state, symbol);
     }
-    state
+    state ^ 1
 }
 
 /// Compute the eight ASCII checksum bytes of a body without a # suffix.

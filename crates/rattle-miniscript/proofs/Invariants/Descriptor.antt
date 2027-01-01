@@ -3,10 +3,16 @@ mod Descriptor {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.rattle_miniscript.crate.given {𝓁} as given
 from Rattle.rattle_miniscript.specs.Checksum use step
+from Rattle.rattle_bitcoin.specs.Taproot use branch
 from std.List use foldl
 from std.Path use ◌≡◌
 
 abbrev pub checksum-residue : given.checksum-residue-given
 checksum-residue = record {
     loop-symbol = λ now. foldl step now.state now.symbol-iterator ≡ foldl step 1 now.symbols.now;
+}
+
+abbrev pub tree-path_root : given.tree-path_root-given
+tree-path_root = record {
+    loop-sibling = λ now. foldl branch now.root now.sibling-iterator ≡ foldl branch now.leaf now.path.now;
 }

@@ -124,3 +124,24 @@ fn legacy_explicit_selector() -> u8 {
     if m.verify(spend, &[Vec::from([1u8])], true).is_some() { return 3; }
     0
 }
+
+#[test]
+fn nested_descriptor_program() -> u8 {
+    let text = b"sh(wsh(pk([deadbeef/1h]03a34b99f22c790c4e36b2b3c2c35a36db06226e41c692fc82b8b56ac1c540c5bd)))";
+    let network = rattle_bitcoin::Network::Regtest;
+    let Some(d) = crate::Descriptor::derive(network, text, 7) else { return 1; };
+    if d.network() != network || d.index() != 7 || d.body() != text || d.is_ranged()
+        || d.keys().len() != 1 || d.keys()[0].origin.as_slice() != &[0xde, 0xad, 0xbe, 0xef, 1, 0, 0, 128]
+    {
+        return 2;
+    }
+    let Some(program) = d.program() else { return 3; };
+    let Some(script) = crate::emit::script(program) else { return 4; };
+    if program.context() != Context::SegwitV0 || d.witness_script() != script.as_slice()
+        || d.redeem_script().len() != 34 || d.script_pubkey().len() != 23
+        || d.address().is_none() || d.merkle_root().is_some() || !d.leaves().is_empty()
+    {
+        return 5;
+    }
+    0
+}

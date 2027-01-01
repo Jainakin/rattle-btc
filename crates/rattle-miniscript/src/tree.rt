@@ -1,0 +1,153 @@
+//! BIP 386. A completed subtree occupies a contiguous range of leaves.
+//! Closing a pair appends one sibling to every path in each half.
+use crate::{Context, Derivation, DescriptorKey, Miniscript, Output, TapLeaf, emit, expand};
+use crate::literal::{expect, word};
+use rattle_bitcoin::{Address, PublicKey, tap_tweak_public, tapbranch_hash, tapleaf_hash,
+    verify_control_block};
+
+ghost { use Rattle.rattle_bitcoin.specs.Taproot as tap };
+ghost { from std.List use foldl };
+ghost { from Rattle.core.specs.Sequences.Slice.Nested use flattened };
+
+#[derive(Clone, Copy)]
+struct Node {
+    first: usize,
+    hash: [u8; 32],
+}
+
+#[derive(Drop)]
+struct Route {
+    program: Miniscript,
+    script: Vec<u8>,
+    path: Vec<[u8; 32]>,
+}
+
+fn fragment(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
+    let mut depth = 0usize;
+    for i in 0..bytes.len() {
+        let b = bytes[i];
+        if depth == 0 && (b == b',' || b == b'}') {
+            return Some(bytes.split_at(i));
+        }
+        if b == b'(' { depth = depth.checked_add(1)?; }
+        if b == b')' { depth = depth.checked_sub(1)?; }
+    }
+    if depth != 0 { return None; }
+    Some((bytes, &[]))
+}
+
+fn join(routes: &mut [Route], left: Node, right: Node) -> Option<Node> {
+    for i in left.first..routes.len() {
+        let sibling = if i < right.first { right.hash } else { left.hash };
+        routes.get_mut(i)?.path.push(sibling);
+    }
+    Some(Node { first: left.first, hash: tapbranch_hash(left.hash, right.hash) })
+}
+
+fn tree(
+    d: Derivation, entries: &mut Vec<DescriptorKey>, text: &[u8], routes: &mut Vec<Route>,
+) -> Option<[u8; 32]> {
+    // Each unmatched brace holds its left node once the comma has been read.
+    let mut stack = Vec::<Option<Node>>::new();
+    let mut node: Option<Node> = None;
+    let mut rest = text;
+    for _step in text {
+        if let Some(current) = node {
+            let (sep, tail) = rest.split_first()?;
+            let left = stack.pop()?;
+            if *sep == b',' && left.is_none() {
+                stack.push(Some(current));
+                node = None;
+            } else if *sep == b'}' {
+                node = Some(join(routes.as_mut_slice(), left?, current)?);
+            } else {
+                return None;
+            }
+            rest = tail;
+        } else if let Some(tail) = expect(rest, b'{') {
+            if stack.len() == 128 { return None; }
+            stack.push(None);
+            rest = tail;
+        } else {
+            let (content, tail) = fragment(rest)?;
+            let program = expand::program(d, entries, Context::Tap, content)?;
+            let script = emit::script(&program)?;
+            let hash = tapleaf_hash(0xc0, script.as_slice())?;
+            node = Some(Node { first: routes.len(), hash });
+            routes.push(Route { program, script, path: Vec::new() });
+            rest = tail;
+        }
+        if rest.is_empty() {
+            if !stack.is_empty() { return None; }
+            return Some(node?.hash);
+        }
+    }
+    None
+}
+
+fn path_root(leaf: [u8; 32], path: &[[u8; 32]]) -> [u8; 32]
+    ensures { result ≡ foldl tap.branch leaf path.now }
+{
+    let mut root = leaf;
+    for sibling in path {
+        root = tapbranch_hash(root, *sibling);
+    }
+    root
+}
+
+fn encode_control(header: u8, internal: [u8; 32], path: &[[u8; 32]]) -> Vec<u8>
+    requires { length path.now ≤ 128 }
+    ensures bytes { result ≡ ([ header ] ++ internal) ++ flattened path.now }
+    ensures size { length result ≡ 33 + 32 * length path.now }
+{
+    let mut block = Vec::from([header]);
+    block.extend_from_bytes(&internal);
+    block.extend_from_bytes(path.as_flattened());
+    block
+}
+
+fn control(
+    output: PublicKey, internal: [u8; 32], root: [u8; 32], script: &[u8], path: &[[u8; 32]],
+) -> Option<Vec<u8>>
+    ensures commitment {
+        elim result [
+          | Some block ↦ (root ≡ foldl tap.branch (tap.leaf 192 script.now) path.now)
+            × (length path.now ≤ 128) × (length block ≡ 33 + 32 * length path.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if path.len() > 128 { return None; }
+    let leaf = tapleaf_hash(0xc0, script)?;
+    if !crate::same_bytes(&path_root(leaf, path), &root) { return None; }
+    let header = 0xc0 | (output.compressed()[0] & 1);
+    let block = encode_control(header, internal, path);
+    if !verify_control_block(output.x_only(), script, block.as_slice()) { return None; }
+    Some(block)
+}
+
+pub(crate) fn taproot(
+    d: Derivation, entries: &mut Vec<DescriptorKey>, body: &[u8],
+) -> Option<Output> {
+    let (key, tail) = word(body);
+    let bytes = expand::key(d, entries, Context::Tap, key)?;
+    let internal = *bytes.as_slice().as_array::<32>()?;
+    let mut routes = Vec::new();
+    let root = if tail.is_empty() {
+        None
+    } else {
+        Some(tree(d, entries, expect(tail, b',')?, &mut routes)?)
+    };
+    let public = tap_tweak_public(internal, root)?;
+    let mut result = Output::empty();
+    result.address = Some(Address::p2tr(public));
+    result.root = root;
+    // Move each typed program into the result without cloning its tokens.
+    routes.as_mut_slice().reverse();
+    for _ in 0..routes.len() {
+        let Route { program, script, path } = routes.pop()?;
+        let control = control(public, internal, root?, script.as_slice(), path.as_slice())?;
+        result.leaves.push(TapLeaf { program, script, control });
+    }
+    Some(result)
+}

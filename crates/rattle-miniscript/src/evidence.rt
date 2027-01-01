@@ -1,6 +1,6 @@
 //! Resolve BIP 379 atoms against one input and a pool of raw witness items.
 use crate::{Context, Fact, Leaf, Spend, Token};
-use crate::literal::{expect, key, nibble, number, word};
+use crate::literal::{encoded, expect, key, nibble, number, word};
 use rattle_bitcoin::{
     AbsoluteLockTime, PublicKey, Sequence, Version, decode_der, hash160, is_low_s,
     ripemd160, sha256, sha256d, verify_ecdsa, verify_schnorr,
@@ -45,12 +45,6 @@ fn hashlock(
     let wrong = if preimage(name, target, &[0; 32]) { [1; 32] } else { [0; 32] };
     if preimage(name, target, &wrong) { return None; }
     Some(Fact { unlocked: false, value, extra: Vec::from(wrong), slots: Vec::new() })
-}
-
-fn encoded(ctx: Context, public: PublicKey, uncompressed: bool) -> Vec<u8> {
-    if ctx == Context::Tap { return Vec::from(public.x_only()); }
-    if uncompressed { return Vec::from(public.uncompressed()); }
-    Vec::from(public.compressed())
 }
 
 // Compare identities even across legacy encodings and opposite Tap parities.

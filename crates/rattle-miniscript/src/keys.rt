@@ -1,0 +1,100 @@
+//! Public BIP 380 key expressions at one descriptor index.
+use crate::{Context, DescriptorKey};
+use crate::literal::{encoded, expect, key, nibble};
+use rattle_bitcoin::{Network, Xpub};
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+const HARDENED: u32 = 1 << 31;
+
+pub(crate) fn hex(raw: &[u8]) -> Vec<u8>
+    ensures { length result ≡ 2 * length raw.now }
+{
+    let mut out = Vec::new();
+    for &byte in raw {
+        out.push(HEX[(byte / 16) as usize]);
+        out.push(HEX[(byte % 16) as usize]);
+    }
+    out
+}
+
+// Leave the separator to the origin or derivation parser.
+fn part(text: &[u8]) -> (&[u8], &[u8])
+    ensures { length result.1.now ≤ length text.now }
+{
+    for i in 0..text.len() {
+        if text[i] == b'/' || text[i] == b']' { return text.split_at(i); }
+    }
+    (text, &[])
+}
+
+fn normal(digits: &[u8]) -> Option<u32>
+    ensures { elim result [ Some n ↦ n < 2147483648 | None ↦ ⊤ ] }
+{
+    if digits.is_empty() { return None; }
+    let mut n = 0u32;
+    for &byte in digits {
+        let digit = byte.checked_sub(b'0')?;
+        if digit > 9 { return None; }
+        n = n.checked_mul(10)?.checked_add(digit as u32)?;
+    }
+    if n >= HARDENED { return None; }
+    Some(n)
+}
+
+// Fingerprint bytes retain their order. Each child number is little-endian.
+fn origin(text: &[u8]) -> Option<(Vec<u8>, &[u8])>
+    ensures { elim result [ Some p ↦ length p.0 % 4 ≡ 0 | None ↦ ⊤ ] }
+{
+    let Some(body) = expect(text, b'[') else { return Some((Vec::new(), text)); };
+    let (fingerprint, mut rest) = body.split_first_chunk::<8>()?;
+    let mut path = Vec::new();
+    for pair in fingerprint.as_slice().as_chunks::<2>().0 {
+        path.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    while let Some((delimiter, after)) = rest.split_first() {
+        if *delimiter == b']' { return Some((path, after)); }
+        if *delimiter != b'/' { return None; }
+        let (step, tail) = part(after);
+        let (suffix, digits) = step.split_last()?;
+        let child = if *suffix == b'h' || *suffix == b'\'' {
+            normal(digits)? + HARDENED
+        } else {
+            normal(step)?
+        };
+        path.extend_from_bytes(&child.to_le_bytes());
+        rest = tail;
+    }
+    None
+}
+
+pub(crate) fn resolve(
+    ctx: Context, network: Network, text: &[u8], index: u32,
+) -> Option<DescriptorKey>
+    ensures {
+        elim result [
+          | Some k ↦ (length k.origin % 4 ≡ 0) × (k.ranged ≡ true → index < 2147483648)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let (mut origin, raw) = origin(text)?;
+    if let Some(point) = key(ctx, raw) {
+        let key = encoded(ctx, point, raw.len() == 130);
+        return Some(DescriptorKey { key, origin, ranged: false });
+    }
+    let (base, mut rest) = part(raw);
+    let mut public = Xpub::decode(base, network)?;
+    let mut ranged = false;
+    while let Some((delimiter, after)) = rest.split_first() {
+        if *delimiter != b'/' { return None; }
+        let (step, tail) = part(after);
+        ranged = step == b"*";
+        if ranged && !tail.is_empty() { return None; }
+        let child = if ranged { index } else { normal(step)? };
+        public = public.child(child)?;
+        if !origin.is_empty() { origin.extend_from_bytes(&child.to_le_bytes()); }
+        rest = tail;
+    }
+    let key = encoded(ctx, public.public_key(), false);
+    Some(DescriptorKey { key, origin, ranged })
+}

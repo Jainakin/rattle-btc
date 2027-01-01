@@ -1,0 +1,27 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Keys {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.rattle_miniscript.crate.given {𝓁} as given
+from native.List use length
+from std.Bool use true
+from std.Path use ◌≡◌
+
+abbrev pub keys-hex : given.keys-hex-given
+keys-hex = record {
+    loop-byte = λ now. length now.out + 2 * length now.byte-iterator ≡ 2 * length now.raw.now;
+}
+
+abbrev pub keys-origin : given.keys-origin-given
+keys-origin = record {
+    loop-pair = λ now. length now.path + length now.pair-iterator ≡ 4;
+    loop-rest = λ now. (4 ≤ length now.path) × (length now.path % 4 ≡ 0);
+    loop-rest-measure = λ now. length now.rest;
+}
+
+abbrev pub keys-resolve : given.keys-resolve-given
+keys-resolve = record {
+    loop-rest = λ now. (length now.origin % 4 ≡ 0)
+        × (now.ranged ≡ true → now.index < 2147483648);
+    loop-rest-measure = λ now. length now.rest;
+}

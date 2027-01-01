@@ -454,6 +454,34 @@ check descriptor sanity, resource limits, chain maturity and transaction
 binding separately. See [M4.T03](tasks/M4.T03.md) for the proof assumptions
 and the Rust and Core comparisons.
 
+## Output descriptors
+
+Call [`Descriptor::derive(network, text, index)`](crates/rattle-miniscript/src/descriptor.rt)
+with a public descriptor and a normal BIP 32 index. Supply an optional
+`#` checksum or call `descriptor_checksum(body)` on the original bytes.
+Every final `/*` uses the same index. A key can carry an origin such as
+`[deadbeef/84h/0h/0h]`. Paths after an xpub or tpub must be unhardened.
+Use xpub on mainnet and tpub on testnet, signet and regtest.
+
+Use `pk`, `pkh`, `wpkh`, `multi`, `sortedmulti`, `sh`, `wsh` or `tr`.
+For example, `sh(wsh(sortedmulti(2,A,B)))` sorts the resolved public key
+bytes before building the witness script. The `keys()` accessor keeps
+A and B in source order with their origins. Ordinary `multi` keeps that
+order in the script too. SegWit v0 requires compressed keys. See the
+[mixed-key BIP 383 vector](tasks/M4.T04.md#checkpoint-5-note-on-mixed-public-keys)
+for the pinned Rust comparison.
+
+Read `script_pubkey()`, `address()`, `redeem_script()` and `witness_script()`
+on the result. Bare pk and multisig have no address. The resolved
+`program()` for wsh can generate witness arguments. In
+`tr(I,{pk(A),{pk(B),pk(C)}})`, `leaves()` returns A, B and C in that
+order, each with its typed program, script and control block. Supply
+concrete public keys for the letters in these examples.
+
+Derivation checks script structure, context and B roots. As with the
+fragment parser, callers must assess spending policy, resource limits
+and key availability separately. See [M4.T04](tasks/M4.T04.md).
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

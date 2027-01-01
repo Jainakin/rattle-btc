@@ -1,0 +1,151 @@
+//! Public output descriptors. sh can wrap one standard legacy expression
+//! or one v0 witness program. Only tr admits a Tap tree.
+use crate::{Context, Derivation, Descriptor, DescriptorKey, Miniscript, Output, TapLeaf};
+use crate::{checksum, emit, expand, tree};
+use crate::literal::{expect, word};
+use rattle_bitcoin::{Address, Network, encode_address, hash160};
+
+ghost { use Rattle.rattle_bitcoin.specs.Network as chain };
+
+fn call(text: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (name, tail) = word(text);
+    let (end, body) = expect(tail, b'(')?.split_last()?;
+    if *end != b')' { return None; }
+    Some((name, body))
+}
+
+impl Output {
+    pub(crate) fn empty() -> Self {
+        Self {
+            bare: Vec::new(), address: None, redeem: Vec::new(), witness: Vec::new(),
+            program: None, root: None, leaves: Vec::new(),
+        }
+    }
+
+    fn script(&self) -> Vec<u8>
+        ensures {
+            result ≡ elim self.now.address [
+              | Some a ↦ chain.script a
+              | None ↦ self.now.bare
+            ]
+        }
+    {
+        match self.address {
+            Some(address) => address.script_pubkey(),
+            None => self.bare.as_slice().to_vec(),
+        }
+    }
+}
+
+fn standard(
+    d: Derivation, entries: &mut Vec<DescriptorKey>, text: &[u8], wrapped: bool,
+) -> Option<Output> {
+    let (name, body) = call(text)?;
+    let mut output = Output::empty();
+    if name == b"pkh" || name == b"wpkh" {
+        let witness = name == b"wpkh";
+        let ctx = if witness { Context::SegwitV0 } else { Context::Legacy };
+        let raw = expand::key(d, entries, ctx, body)?;
+        if raw.len() > 65 { return None; }
+        let digest = hash160(raw.as_slice());
+        output.address = Some(if witness { Address::P2wpkh(digest) } else { Address::P2pkh(digest) });
+    } else if name == b"wsh" {
+        let program = expand::program(d, entries, Context::SegwitV0, body)?;
+        let script = emit::script(&program)?;
+        if script.len() > 10_000 { return None; }
+        output.address = Some(Address::p2wsh(script.as_slice()));
+        output.witness = script;
+        output.program = Some(program);
+    } else {
+        if name != b"pk" && name != b"multi" && name != b"sortedmulti" { return None; }
+        let program = expand::program(d, entries, Context::Legacy, text)?;
+        if !wrapped && entries.len() > 3 { return None; }
+        output.bare = emit::script(&program)?;
+        output.program = Some(program);
+    }
+    if wrapped {
+        let redeem = output.script();
+        if redeem.len() > 520 { return None; }
+        output.address = Some(Address::p2sh(redeem.as_slice()));
+        output.redeem = redeem;
+        output.bare = Vec::new();
+    }
+    Some(output)
+}
+
+impl Descriptor {
+    /// Resolve every wildcard at the same normal child index. An optional
+    /// checksum always covers the original, unresolved descriptor.
+    pub fn derive(network: Network, text: &[u8], index: u32) -> Option<Self>
+        ensures resolved {
+            elim result [
+              | Some desc ↦ (desc.source.network ≡ network) × (desc.source.index ≡ index)
+                × (index < 2147483648) × ((text.now ≡ desc.body)
+                  ⊎ (text.now ≡ desc.body ++ (35 ∷ desc.checksum)))
+              | None ↦ ⊤
+            ]
+        }
+    {
+        if index >= 0x8000_0000 { return None; }
+        let (body, checksum) = checksum::split(text)?;
+        let (name, inner) = call(body)?;
+        let source = Derivation { network, index };
+        let mut keys = Vec::new();
+        let output = if name == b"tr" {
+            tree::taproot(source, &mut keys, inner)?
+        } else if name == b"sh" {
+            standard(source, &mut keys, inner, true)?
+        } else {
+            standard(source, &mut keys, body, false)?
+        };
+        Some(Self { body: body.to_vec(), checksum, source, keys, output })
+    }
+
+    pub fn body(&self) -> &[u8] { self.body.as_slice() }
+    pub fn checksum(&self) -> [u8; 8] { self.checksum }
+    pub fn network(&self) -> Network { self.source.network }
+    pub fn index(&self) -> u32 { self.source.index }
+
+    pub fn is_ranged(&self) -> bool {
+        for key in self.keys.as_slice() {
+            if key.ranged { return true; }
+        }
+        false
+    }
+
+    /// Keys remain in source order even for sortedmulti.
+    pub fn keys(&self) -> &[DescriptorKey] { self.keys.as_slice() }
+
+    pub fn script_pubkey(&self) -> Vec<u8>
+        ensures {
+            result ≡ elim self.now.output.address [
+              | Some a ↦ chain.script a
+              | None ↦ self.now.output.bare
+            ]
+        }
+    {
+        self.output.script()
+    }
+
+    /// Bare pk and multisig outputs have no address.
+    pub fn address(&self) -> Option<Vec<u8>>
+        ensures {
+            elim result [
+              | Some text ↦ chain.accepts self.now.source.network (chain.prefix text) ≡ true
+              | None ↦ ⊤
+            ]
+        }
+    {
+        encode_address(self.output.address?, self.source.network)
+    }
+
+    /// These slices are empty for descriptors without the respective layer.
+    pub fn redeem_script(&self) -> &[u8] { self.output.redeem.as_slice() }
+    pub fn witness_script(&self) -> &[u8] { self.output.witness.as_slice() }
+
+    /// Resolved fragment for pk, multisig and wsh, including their sh wrappers.
+    pub fn program(&self) -> Option<&Miniscript> { self.output.program.as_ref() }
+
+    pub fn merkle_root(&self) -> Option<[u8; 32]> { self.output.root }
+    pub fn leaves(&self) -> &[TapLeaf] { self.output.leaves.as_slice() }
+}

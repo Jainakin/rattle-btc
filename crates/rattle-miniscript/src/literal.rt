@@ -59,6 +59,12 @@ pub(crate) fn key(ctx: Context, text: &[u8]) -> Option<PublicKey> {
     }
 }
 
+pub(crate) fn encoded(ctx: Context, public: PublicKey, uncompressed: bool) -> Vec<u8> {
+    if ctx == Context::Tap { return Vec::from(public.x_only()); }
+    if uncompressed { return Vec::from(public.uncompressed()); }
+    Vec::from(public.compressed())
+}
+
 fn multisig(ctx: Context, body: &[u8], limit: usize) -> Option<(usize, usize, &[u8])> {
     let (digits, tail) = word(body);
     let required = number(digits)?;

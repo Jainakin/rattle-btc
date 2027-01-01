@@ -1,0 +1,244 @@
+//! BIP 379 Script encoding of a typed, fully resolved postfix program.
+use crate::{Binary, Context, Leaf, Miniscript, Op, Unary};
+use crate::literal::{encoded, expect, key, nibble, number, word};
+use rattle_bitcoin::{encode_push, encode_script_num, hash160};
+use rattle_bitcoin::opcodes::{
+    OP_0, OP_1, OP_0NOTEQUAL, OP_ADD, OP_BOOLAND, OP_BOOLOR, OP_CHECKLOCKTIMEVERIFY,
+    OP_CHECKMULTISIG, OP_CHECKMULTISIGVERIFY, OP_CHECKSEQUENCEVERIFY, OP_CHECKSIG,
+    OP_CHECKSIGADD, OP_CHECKSIGVERIFY, OP_DUP, OP_ELSE, OP_ENDIF, OP_EQUAL,
+    OP_EQUALVERIFY, OP_FROMALTSTACK, OP_HASH160, OP_HASH256, OP_IF, OP_IFDUP,
+    OP_NOTIF, OP_NUMEQUAL, OP_NUMEQUALVERIFY, OP_RIPEMD160, OP_SHA256, OP_SIZE,
+    OP_SWAP, OP_TOALTSTACK, OP_VERIFY,
+};
+
+ghost { use Rattle.rattle_miniscript.specs.Emit as wire };
+
+// Keep the final opcode separate. The last byte of a push is always data.
+type Fragment = (Vec<u8>, Option<u8>);
+
+fn finish(x: Fragment) -> Vec<u8>
+    ensures { result ≡ wire.finish x }
+{
+    let (mut bytes, end) = x;
+    if let Some(op) = end { bytes.push(op); }
+    bytes
+}
+
+fn verify(x: Fragment) -> Vec<u8>
+    ensures { result ≡ wire.verify x }
+{
+    let (mut bytes, end) = x;
+    let Some(op) = end else {
+        bytes.push(OP_VERIFY);
+        return bytes;
+    };
+    if op == OP_CHECKSIG { bytes.push(OP_CHECKSIGVERIFY); }
+    else if op == OP_CHECKMULTISIG { bytes.push(OP_CHECKMULTISIGVERIFY); }
+    else if op == OP_EQUAL { bytes.push(OP_EQUALVERIFY); }
+    else if op == OP_NUMEQUAL { bytes.push(OP_NUMEQUALVERIFY); }
+    else {
+        bytes.push(op);
+        bytes.push(OP_VERIFY);
+    }
+    bytes
+}
+
+fn prepend(prefix: &[u8], body: &[u8]) -> Vec<u8>
+    ensures { result ≡ prefix.now ++ body.now }
+{
+    let mut out = prefix.to_vec();
+    out.extend_from_bytes(body);
+    out
+}
+
+fn wrap(kind: Unary, x: Fragment) -> Fragment
+    ensures { result ≡ wire.wrap kind x }
+{
+    match kind {
+        Unary::Alt => (prepend(&[OP_TOALTSTACK], finish(x).as_slice()), Some(OP_FROMALTSTACK)),
+        Unary::Swap => {
+            let (body, end) = x;
+            (prepend(&[OP_SWAP], body.as_slice()), end)
+        }
+        Unary::Check => (finish(x), Some(OP_CHECKSIG)),
+        Unary::DupIf => (prepend(&[OP_DUP, OP_IF], finish(x).as_slice()), Some(OP_ENDIF)),
+        Unary::Verify => (verify(x), None),
+        Unary::NonZero => (
+            prepend(&[OP_SIZE, OP_0NOTEQUAL, OP_IF], finish(x).as_slice()), Some(OP_ENDIF),
+        ),
+        Unary::ZeroNotEqual => (finish(x), Some(OP_0NOTEQUAL)),
+        Unary::ThreshStart => x,
+    }
+}
+
+fn pair(kind: Binary, mut x: Vec<u8>, y: Fragment) -> Fragment
+    ensures { result ≡ wire.pair kind x y }
+{
+    let end = match kind {
+        Binary::AndV => {
+            let (body, op) = y;
+            x.extend_from_bytes(body.as_slice());
+            return (x, op);
+        }
+        Binary::AndB => OP_BOOLAND,
+        Binary::OrB => OP_BOOLOR,
+        Binary::OrC => {
+            x.push(OP_NOTIF);
+            OP_ENDIF
+        }
+        Binary::OrD => {
+            x.extend_from_bytes(&[OP_IFDUP, OP_NOTIF]);
+            OP_ENDIF
+        }
+        Binary::OrI => {
+            x = prepend(&[OP_IF], x.as_slice());
+            x.push(OP_ELSE);
+            OP_ENDIF
+        }
+        Binary::ThreshAdd => OP_ADD,
+    };
+    x.extend_from_bytes(finish(y).as_slice());
+    (x, Some(end))
+}
+
+fn andor(mut x: Vec<u8>, y: &[u8], z: &[u8]) -> Fragment
+    ensures { result ≡ wire.andor x y.now z.now }
+{
+    x.push(OP_NOTIF);
+    x.extend_from_bytes(z);
+    x.push(OP_ELSE);
+    x.extend_from_bytes(y);
+    (x, Some(OP_ENDIF))
+}
+
+fn integer(n: usize) -> Option<Vec<u8>> {
+    if n > 0x7fff_ffff { return None; }
+    encode_push(encode_script_num(n as i64)?.as_slice())
+}
+
+fn public_bytes(ctx: Context, text: &[u8]) -> Option<Vec<u8>> {
+    Some(encoded(ctx, key(ctx, text)?, text.len() == 130))
+}
+
+fn multisig(ctx: Context, k: usize, n: usize, tail: &[u8]) -> Option<Fragment> {
+    let tap = ctx == Context::Tap;
+    let mut bytes = if tap { Vec::new() } else { integer(k)? };
+    let mut rest = tail;
+    for i in 0..n {
+        let (text, next) = word(expect(rest, b',')?);
+        let public = public_bytes(ctx, text)?;
+        bytes.extend_from_bytes(encode_push(public.as_slice())?.as_slice());
+        if tap { bytes.push(if i == 0 { OP_CHECKSIG } else { OP_CHECKSIGADD }); }
+        rest = next;
+    }
+    if rest != b")" { return None; }
+    if tap {
+        bytes.extend_from_bytes(integer(k)?.as_slice());
+        Some((bytes, Some(OP_NUMEQUAL)))
+    } else {
+        bytes.extend_from_bytes(integer(n)?.as_slice());
+        Some((bytes, Some(OP_CHECKMULTISIG)))
+    }
+}
+
+fn hashlock(name: &[u8], text: &[u8]) -> Option<Fragment> {
+    let op = if name == b"sha256" { OP_SHA256 }
+        else if name == b"hash256" { OP_HASH256 }
+        else if name == b"ripemd160" { OP_RIPEMD160 }
+        else { OP_HASH160 };
+    let mut digest = Vec::new();
+    for pair in text.as_chunks::<2>().0 {
+        digest.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    let mut bytes = Vec::from([OP_SIZE, 1, 32, OP_EQUALVERIFY, op]);
+    bytes.extend_from_bytes(encode_push(digest.as_slice())?.as_slice());
+    Some((bytes, Some(OP_EQUAL)))
+}
+
+fn atom(ctx: Context, kind: Leaf, text: &[u8]) -> Option<Fragment> {
+    if let Leaf::Zero = kind { return Some((Vec::new(), Some(OP_0))); }
+    if let Leaf::One = kind { return Some((Vec::new(), Some(OP_1))); }
+    let (prefix, tail) = word(text);
+    let (name, tail) = if let Some(rest) = expect(tail, b':') { word(rest) } else { (prefix, tail) };
+    let (value, tail) = word(expect(tail, b'(')?);
+    match kind {
+        Leaf::PkK => Some((encode_push(public_bytes(ctx, value)?.as_slice())?, None)),
+        Leaf::PkH => {
+            let public = public_bytes(ctx, value)?;
+            if public.len() > 65 { return None; }
+            let digest = hash160(public.as_slice());
+            let mut bytes = Vec::from([OP_DUP, OP_HASH160]);
+            bytes.extend_from_bytes(encode_push(&digest)?.as_slice());
+            Some((bytes, Some(OP_EQUALVERIFY)))
+        }
+        Leaf::Time => {
+            let op = if name == b"after" { OP_CHECKLOCKTIMEVERIFY } else { OP_CHECKSEQUENCEVERIFY };
+            Some((integer(number(value)?)?, Some(op)))
+        }
+        Leaf::Hash => hashlock(name, value),
+        Leaf::Multi(k, n) => multisig(ctx, k, n, tail),
+        Leaf::MultiA(k, n) => multisig(ctx, k, n, tail),
+        _ => None,
+    }
+}
+
+pub(crate) fn script(m: &Miniscript) -> Option<Vec<u8>> {
+    let mut stack = Vec::<Fragment>::new();
+    for token in m.code.as_slice() {
+        let next = match token.op {
+            Op::Syntax => continue,
+            Op::Atom(kind) => atom(m.ctx, kind, token.text.as_slice())?,
+            Op::Wrap(kind) => wrap(kind, stack.pop()?),
+            Op::Pair(kind) => {
+                let y = stack.pop()?;
+                pair(kind, finish(stack.pop()?), y)
+            }
+            Op::AndOr => {
+                let z = finish(stack.pop()?);
+                let y = finish(stack.pop()?);
+                andor(finish(stack.pop()?), y.as_slice(), z.as_slice())
+            }
+            Op::Threshold(k) => {
+                let mut sum = finish(stack.pop()?);
+                sum.extend_from_bytes(integer(k)?.as_slice());
+                (sum, Some(OP_EQUAL))
+            }
+        };
+        stack.push(next);
+    }
+    if stack.len() != 1 { return None; }
+    Some(finish(stack.pop()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{script, verify};
+    use crate::{Context, parse};
+
+    fn emits(text: &[u8], want: &[u8]) -> bool {
+        let Some(m) = parse(Context::SegwitV0, text) else { return false; };
+        let Some(out) = script(&m) else { return false; };
+        out.as_slice() == want
+    }
+
+    #[test]
+    fn verify_only_fuses_opcodes() -> u8 {
+        if verify((Vec::from([1u8, 0xac]), None)) != Vec::from([1, 0xac, 0x69]) { return 1; }
+        if verify((Vec::new(), Some(0xac))) != Vec::from([0xad]) { return 2; }
+        if verify((Vec::new(), Some(0xae))) != Vec::from([0xaf]) { return 3; }
+        if verify((Vec::new(), Some(0x9c))) != Vec::from([0x9d]) { return 4; }
+        if !emits(b"v:thresh(1,0,a:0)", &[0, 0x6b, 0, 0x6c, 0x93, 0x51, 0x88]) { return 5; }
+        if !emits(b"v:and_v(v:1,thresh(1,0))", &[0x51, 0x69, 0, 0x51, 0x88]) { return 6; }
+        0
+    }
+
+    #[test]
+    fn then_branch_follows_else_branch_in_andor() -> u8 {
+        if !emits(b"andor(0,after(17),older(128))",
+            &[0, 0x64, 2, 0x80, 0, 0xb2, 0x67, 1, 17, 0xb1, 0x68]) { return 1; }
+        if !emits(b"or_i(1,and_n(0,1))", &[0x63, 0x51, 0x67, 0, 0x64, 0, 0x67, 0x51, 0x68, 0x68]) {
+            return 2;
+        }
+        0
+    }
+}

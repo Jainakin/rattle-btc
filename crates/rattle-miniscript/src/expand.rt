@@ -1,0 +1,84 @@
+//! Resolve keys only in key argument positions. The existing fragment
+//! parser checks the resulting grammar and types, including multisig k.
+use crate::{Base, Context, Derivation, DescriptorKey, Miniscript, keys, parse};
+use crate::literal::{expect, word};
+
+pub(crate) fn key(
+    d: Derivation, entries: &mut Vec<DescriptorKey>, ctx: Context, text: &[u8],
+) -> Option<Vec<u8>> {
+    let entry = keys::resolve(ctx, d.network, text, d.index)?;
+    let bytes = entry.key.as_slice().to_vec();
+    entries.push(entry);
+    Some(bytes)
+}
+
+// Consume the entire argument list. Keep origins in source order and
+// sort a separate list of the exact SEC or x-only wire encodings.
+fn multisig<'a>(
+    d: Derivation, entries: &mut Vec<DescriptorKey>, ctx: Context,
+    mut rest: &'a [u8], sorted: bool, out: &mut Vec<u8>,
+) -> Option<&'a [u8]> {
+    let (k, tail) = word(rest);
+    out.extend_from_bytes(k);
+    rest = tail;
+    let limit = if ctx == Context::Tap { 999 } else { 20 };
+    let mut public = Vec::<Vec<u8>>::new();
+    for _ in 0..limit {
+        let (arg, tail) = word(expect(rest, b',')?);
+        public.push(key(d, entries, ctx, arg)?);
+        if let Some(next) = expect(tail, b')') {
+            if sorted {
+                public.as_mut_slice().sort_by(|a, b| a.as_slice().cmp(&b.as_slice()));
+            }
+            for bytes in public.as_slice() {
+                out.push(b',');
+                out.extend_from_bytes(keys::hex(bytes.as_slice()).as_slice());
+            }
+            out.push(b')');
+            return Some(next);
+        }
+        rest = tail;
+    }
+    None
+}
+
+pub(crate) fn program(
+    d: Derivation, entries: &mut Vec<DescriptorKey>, ctx: Context, text: &[u8],
+) -> Option<Miniscript> {
+    let mut rest = text;
+    let mut out = Vec::new();
+    for _step in text {
+        if rest.is_empty() { break; }
+        let (name, tail) = word(rest);
+        let Some((delimiter, body)) = tail.split_first() else {
+            out.extend_from_bytes(name);
+            rest = tail;
+            break;
+        };
+        let sorted = name == b"sortedmulti" || name == b"sortedmulti_a";
+        if sorted {
+            if !out.is_empty() || *delimiter != b'(' { return None; }
+            if name == b"sortedmulti" { out.extend_from_bytes(b"multi"); }
+            else { out.extend_from_bytes(b"multi_a"); }
+        } else {
+            out.extend_from_bytes(name);
+        }
+        out.push(*delimiter);
+        rest = body;
+        if *delimiter == b'(' {
+            if name == b"pk" || name == b"pkh" || name == b"pk_k" || name == b"pk_h" {
+                let (arg, tail) = word(body);
+                let bytes = key(d, entries, ctx, arg)?;
+                out.extend_from_bytes(keys::hex(bytes.as_slice()).as_slice());
+                out.push(b')');
+                rest = expect(tail, b')')?;
+            } else if name == b"multi" || name == b"multi_a" || sorted {
+                rest = multisig(d, entries, ctx, body, sorted, &mut out)?;
+            }
+        }
+    }
+    if !rest.is_empty() { return None; }
+    let m = parse(ctx, out.as_slice())?;
+    if m.ty().base != Base::B { return None; }
+    Some(m)
+}
