@@ -1,3 +1,4 @@
+use crate::witness::{choose, missing, ready, unsafe_path};
 use crate::{Base, Context, Ty, parse, print};
 
 fn checks(ctx: Context, input: &[u8], expected: Ty) -> bool {
@@ -47,5 +48,65 @@ fn signed_policy_paths() -> u8 {
     let Some(unsafe_path) = crate::Policy::parse(Context::SegwitV0, b"after(144)") else { return 4; };
     if unsafe_path.compile().is_some() { return 5; }
     if crate::Policy::parse(Context::Tap, b"or(0@older(1),older(2))").is_some() { return 6; }
+    0
+}
+
+#[test]
+fn unsigned_competitors() -> u8 {
+    let open = ready(false, Vec::new());
+    let signed = ready(true, Vec::new());
+    if !choose(true, &open, &missing()).usable { return 1; }
+    if choose(true, &open, &open).usable { return 2; }
+    if choose(true, &open, &unsafe_path(false)).usable { return 3; }
+    if choose(true, &signed, &open).signed { return 4; }
+    if !choose(true, &unsafe_path(true), &signed).usable { return 5; }
+    0
+}
+
+#[test]
+fn canonical_witness() -> u8 {
+    let spend = crate::Spend {
+        version: 2, lock_time: 100, sequence: 100, sighash: 1, digest: [0; 32],
+    };
+    let Some(m) = parse(Context::SegwitV0, b"thresh(1,l:1,a:0)") else { return 1; };
+    let Some(w) = m.satisfy(spend, &[]) else { return 2; };
+    let items = w.items();
+    if items.len() != 1 || !items[0].is_empty() { return 3; }
+    if m.verify(spend, items, true).is_none() || m.verify(spend, items, false).is_some() {
+        return 4;
+    }
+    let Some(other) = m.dissatisfy(spend, &[]) else { return 5; };
+    let args = other.items();
+    if args.len() != 1 || args[0].as_slice() != &[1] { return 6; }
+    if m.verify(spend, args, false).is_none() { return 7; }
+    let Some(lock) = parse(Context::SegwitV0, b"after(100)") else { return 8; };
+    if lock.satisfy(spend, &[]).is_some() { return 9; }
+    0
+}
+
+#[test]
+fn compact_size_breaks_item_cost_tie() -> u8 {
+    // Two Tap alternatives have 318 and 319 bytes before the count.
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for _ in 0..251 { left.push(Vec::new()); }
+    left.push(Vec::from([1u8; 64]));
+    left.push(Vec::from([1u8]));
+    for _ in 0..58 { right.push(Vec::new()); }
+    for _ in 0..4 { right.push(Vec::from([2u8; 64])); }
+    right.push(Vec::new());
+    let smaller = choose(true, &ready(true, left), &ready(true, right));
+    if smaller.items.len() != 63 { return 1; }
+    0
+}
+
+#[test]
+fn legacy_explicit_selector() -> u8 {
+    let spend = crate::Spend {
+        version: 2, lock_time: 0, sequence: 0, sighash: 1, digest: [0; 32],
+    };
+    let Some(m) = parse(Context::Legacy, b"or_i(1,0)") else { return 1; };
+    if m.satisfy(spend, &[]).is_some() { return 2; }
+    if m.verify(spend, &[Vec::from([1u8])], true).is_some() { return 3; }
     0
 }

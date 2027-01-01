@@ -1,5 +1,7 @@
 pub mod Program
+pub mod Assembly
+pub mod Witness
 
 pub from Program use *
-pub mod Assembly
 pub from Assembly use *
+pub from Witness use *

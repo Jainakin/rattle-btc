@@ -33,8 +33,8 @@ leaf _ Leaf.PkK = some (ty Base.K false true true true true)
 leaf _ Leaf.PkH = some (ty Base.K false false true true true)
 leaf _ Leaf.Time = some (ty Base.B true false false false false)
 leaf _ Leaf.Hash = some (ty Base.B false true true true true)
-leaf ctx Leaf.Multi = checked (not (tap ctx)) (ty Base.B false false true true true)
-leaf ctx Leaf.MultiA = checked (tap ctx) (ty Base.B false false false true true)
+leaf ctx (Leaf.Multi _ _) = checked (not (tap ctx)) (ty Base.B false false true true true)
+leaf ctx (Leaf.MultiA _ _) = checked (tap ctx) (ty Base.B false false false true true)
 
 abbrev pub unary : Context → Unary → Ty → Option Ty
 unary ctx kind x =

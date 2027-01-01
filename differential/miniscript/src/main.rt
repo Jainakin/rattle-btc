@@ -4,8 +4,58 @@
 use std::io::{self, Read};
 use rattle_miniscript::{Base, Context, Policy, parse, print};
 
+use rattle_bitcoin::{encode_compact_size, read_count, read_var_bytes, write_var_bytes};
+use rattle_miniscript::Spend;
+
+// Ops 7 and 8 take a pool of signatures and preimages. Ops 9 and 10
+// receive a complete candidate stack. All replies are Bitcoin stacks.
+fn witness(tag: u8, bytes: &[u8]) -> Option<Vec<u8>> {
+    let (context, tail) = bytes.split_first()?;
+    let ctx = match *context {
+        0 => Context::Legacy,
+        1 => Context::SegwitV0,
+        2 => Context::Tap,
+        _ => return None,
+    };
+    let (version, tail) = tail.split_first_chunk::<4>()?;
+    let (lock, tail) = tail.split_first_chunk::<4>()?;
+    let (sequence, tail) = tail.split_first_chunk::<4>()?;
+    let (flag, tail) = tail.split_first()?;
+    let (digest, tail) = tail.split_first_chunk::<32>()?;
+    let spend = Spend {
+        version: u32::from_le_bytes(*version),
+        lock_time: u32::from_le_bytes(*lock),
+        sequence: u32::from_le_bytes(*sequence),
+        sighash: *flag,
+        digest: *digest,
+    };
+    let (text, tail) = read_var_bytes(tail)?;
+    let (count, mut rest) = read_count(tail)?;
+    if count > rest.len() { return None; }
+    let mut items = Vec::new();
+    for _ in 0..count {
+        let (item, tail) = read_var_bytes(rest)?;
+        items.push(item.to_vec());
+        rest = tail;
+    }
+    if !rest.is_empty() { return None; }
+    let ms = parse(ctx, text)?;
+    let result = match tag {
+        7 => ms.satisfy(spend, items.as_slice())?,
+        8 => ms.dissatisfy(spend, items.as_slice())?,
+        9 | 10 => ms.verify(spend, items.as_slice(), tag == 9)?,
+        _ => return None,
+    };
+    let mut out = encode_compact_size(result.items().len() as u64);
+    for item in result.items() {
+        if !write_var_bytes(&mut out, item.as_slice()) { return None; }
+    }
+    Some(out)
+}
+
 fn check(request: &[u8]) -> Option<Vec<u8>> {
     let (tag, text) = request.split_first()?;
+    if *tag >= 7 { return witness(*tag, text); }
     if *tag >= 3 {
         let ctx = match *tag {
             3 => Context::Legacy,

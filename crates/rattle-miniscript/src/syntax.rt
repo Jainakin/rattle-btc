@@ -129,7 +129,7 @@ fn finish(code: &mut Vec<Token>, group: Group, count: usize) -> Option<Op> {
         }
         Group::Thresh(k) => {
             if count < k { return None; }
-            Some(Op::Syntax)
+            Some(Op::Threshold(k))
         }
     }
 }

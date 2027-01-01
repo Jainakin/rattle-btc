@@ -43,7 +43,7 @@ pub struct Ty {
 
 #[derive(Clone, Copy)]
 enum Leaf {
-    Zero, One, PkK, PkH, Time, Hash, Multi, MultiA,
+    Zero, One, PkK, PkH, Time, Hash, Multi(usize, usize), MultiA(usize, usize),
 }
 
 #[derive(Clone, Copy)]
@@ -59,6 +59,7 @@ enum Binary {
 #[derive(Clone, Copy)]
 enum Op {
     Syntax,
+    Threshold(usize),
     Atom(Leaf),
     Wrap(Unary),
     Pair(Binary),
@@ -207,5 +208,68 @@ impl Compilation {
         ensures { result ≡ self.now.script_size }
     {
         self.script_size
+    }
+}
+
+mod witness;
+
+/// Caller-computed message for this input, its script and its sighash flag.
+#[derive(Clone, Copy)]
+pub struct Spend {
+    pub version: u32,
+    pub lock_time: u32,
+    pub sequence: u32,
+    pub sighash: u8,
+    pub digest: [u8; 32],
+}
+
+#[derive(Clone, Drop)]
+struct Path {
+    possible: bool,
+    usable: bool,
+    signed: bool,
+    // Sum of standalone child sizes while a threshold is open.
+    child_cost: u64,
+    items: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Drop)]
+struct Cell {
+    best: Path,
+    paths: Vec<Path>,
+}
+
+#[derive(Clone, Drop)]
+struct Solutions {
+    sat: Path,
+    dsat: Path,
+}
+
+mod evidence;
+mod atoms;
+
+// Resolved facts carry no solver decisions. The atom and k-of-n
+// operands in the typed program determine the witness shape.
+#[derive(Drop)]
+struct Fact {
+    unlocked: bool,
+    value: Vec<u8>,
+    extra: Vec<u8>,
+    slots: Vec<Vec<u8>>,
+}
+
+/// Canonical arguments and the resolved leaf facts used in the proof.
+/// Construction stays private so callers cannot replace those facts.
+#[derive(Drop)]
+pub struct Witness {
+    items: Vec<Vec<u8>>,
+    facts: Vec<Fact>,
+}
+
+impl Witness {
+    pub fn items(&self) -> &[Vec<u8>]
+        ensures { result.now ≡ self.now.items }
+    {
+        self.items.as_slice()
     }
 }

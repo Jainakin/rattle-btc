@@ -1,0 +1,8 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Witness {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_miniscript.crate.needs {𝓁} as needs
+
+pub witness-copy_value-returns : needs.witness-copy_value-returns-goal
+witness-copy_value-returns g it =
+    g.T-Clone-exact (Unit {𝓁}) it.args.item.now it.clone.result it.clone.ensures.value
