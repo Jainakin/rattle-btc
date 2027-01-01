@@ -51,6 +51,10 @@ impl Context {
     }
 
     fn valid(self, text: &str) -> u64 {
+        self.compile(text).0
+    }
+
+    fn compile(self, text: &str) -> (u64, String) {
         let text = self.expand(text);
         match self {
             Legacy => check::<miniscript::Legacy>(self as u8, &text),
@@ -72,7 +76,7 @@ impl Context {
     }
 }
 
-fn check<T: ScriptContext>(op: u8, text: &str) -> u64 {
+fn check<T: ScriptContext>(op: u8, text: &str) -> (u64, String) {
     eprintln!("compile {} {text}", T::name_str());
     let (policy, reference) = rust::<T>(text).unwrap();
     let expected = policy.lift().unwrap().normalized().sorted();
@@ -99,7 +103,18 @@ fn check<T: ScriptContext>(op: u8, text: &str) -> u64 {
         T::check_terminal_non_malleable(&node.node).unwrap();
     }
     assert_eq!(reported, target.encode().len() as u64, "{printed}");
-    reported
+    (reported, printed.to_owned())
+}
+
+#[test]
+fn relative_weights_break_equal_size_ties_in_printed_order() {
+    for ctx in ALL {
+        let (left_size, left) = ctx.compile("or(127@pk(A),1@pk(B))");
+        let (right_size, right) = ctx.compile("or(127@pk(A),1@pk(B))");
+        assert_eq!(left_size, right_size);
+        assert_eq!(left, ctx.expand("or_b(pk(A),s:pk(B))"));
+        assert_eq!(right, ctx.expand("or_b(pk(B),s:pk(A))"));
+    }
 }
 
 // Based on compile_basic, compile_q, compile_timelocks and compile_misc (CC0-1.0).
