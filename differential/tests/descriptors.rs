@@ -429,6 +429,28 @@ fn bip383_threshold_script_and_push_boundaries() {
 }
 
 #[test]
+fn sortedmulti_a_orders_the_leaf_but_preserves_key_metadata() {
+    // Y starts with 66, K1 with 79. Use a second leaf so the control
+    // block includes a sibling hash as well as the internal key.
+    let high = format!("[00000001/7]{}", &K1[2..]);
+    let low = format!("[00000002/8]{Y}");
+    let sibling = "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5";
+    let tree = |leaf: &str| format!("tr({X},{{{leaf},pk({sibling})}})");
+    let body = tree(&format!("sortedmulti_a(1,{high},{low})"));
+    let ordered = tree(&format!("multi_a(1,{low},{high})"))
+        .parse::<Descriptor<Key>>()
+        .unwrap();
+    let source = tree(&format!("multi_a(1,{high},{low})"))
+        .parse::<Descriptor<Key>>()
+        .unwrap();
+
+    // Compare every leaf and control block against the ordered script.
+    // The checksum, key order and origins belong to the original spelling.
+    let expected = output_fields(&ordered, Network::Regtest, &body);
+    compare(3, 0, &body, expected, key_fields(&source, false));
+}
+
+#[test]
 fn bip386_source_order_duplicate_leaves_and_commitment() {
     let a = format!("pk({Y})");
     let b = format!("and_v(v:pk({K1}),older(144))");

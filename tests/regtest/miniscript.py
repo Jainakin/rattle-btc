@@ -46,11 +46,23 @@ def check_context(rpc, binary, context):
                 return
             raise RuntimeError(f"Core accepted {desc}")
 
+        return core_output(desc)
+
+    def core_output(desc):
         info = json.loads(rpc("getdescriptorinfo", desc))
         (address,) = json.loads(rpc("deriveaddresses", f"{desc}#{info['checksum']}"))
         if not address.startswith("bcrt1p" if tap else "bcrt1q"):
             raise RuntimeError(f"wrong regtest address for {desc}: {address}")
         return info["descriptor"], address
+
+    if not tap:
+        # https://github.com/Jainakin/rattle-btc/pull/24#issuecomment-8235500628
+        plain = case(f"and_v(v:pk({a}),after(1))", "Bon")
+        padded = f"and_v(v:pk({a}),after(01))"
+        reject(binary, bytes([context]), padded.encode("ascii"), "padded timelock")
+        if core_output(f"wsh({padded})") != plain:
+            raise RuntimeError("Core changed the descriptor or address for after(01)")
+        print("Core normalized after(01) to after(1) with the same P2WSH address")
 
     # BIP 379, CC0-1.0. Rattle preserves both spellings. Core normalizes them.
     # https://github.com/bitcoin/bips/blob/a7f91321f25b5be8d93e901775621c21519e80b7/bip-0379.md#L129-L156

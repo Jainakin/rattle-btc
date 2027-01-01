@@ -387,6 +387,12 @@ preserves the input spelling, including aliases, wrapper groups and hex
 case. Callers can inspect subexpressions of all four base types. Only
 a B fragment can be a complete script.
 
+Write timelocks (`after`, `older`) and thresholds (`thresh`, `multi`,
+`multi_a`) as positive decimal integers without leading zeros. For
+example, Rattle and rust-miniscript 13.2.0 accept `after(1)` and reject
+`after(01)`. Core 32.2 accepts both spellings in the
+[P2WSH comparison](tasks/M4.T05.md#checkpoint-5-notes).
+
 | Context | Public keys | Multisig | Type of `dv:older(144)` |
 |---|---|---|---|
 | `Legacy` | Compressed or uncompressed SEC | `multi` | Bond |

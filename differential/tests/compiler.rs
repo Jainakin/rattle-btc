@@ -110,7 +110,7 @@ fn check<T: ScriptContext>(op: u8, text: &str) -> (u64, String) {
 fn relative_weights_break_equal_size_ties_in_printed_order() {
     for ctx in ALL {
         let (left_size, left) = ctx.compile("or(127@pk(A),1@pk(B))");
-        let (right_size, right) = ctx.compile("or(127@pk(A),1@pk(B))");
+        let (right_size, right) = ctx.compile("or(1@pk(A),127@pk(B))");
         assert_eq!(left_size, right_size);
         assert_eq!(left, ctx.expand("or_b(pk(A),s:pk(B))"));
         assert_eq!(right, ctx.expand("or_b(pk(B),s:pk(A))"));

@@ -71,8 +71,10 @@ With default features off, the [manifest] requests `bech32` and
 [PSBT review][psbt] covers the existing pins for `bech32` 0.11.1,
 `hex-conservative` 1.3.0, and `bitcoin` 0.32.103. Each satisfies the
 requested range. Cargo already locks the optional Serde packages.
-The isolated build added no transitive packages. Leave `std`, `compiler`, `trace`, `rand`,
-`base64`, and `serde` off. Upstream test dependencies do not propagate.
+The isolated M4.T01 parser build added no transitive packages and kept
+`std`, `compiler`, `trace`, `rand`, `base64` and `serde` off. The
+[M4.T02 policy tests](#m4t02-compiler-feature-review) enabled `compiler`.
+Upstream test dependencies do not propagate.
 
 The [library] denies unsafe Rust and adds no build script or native
 bindings. The [RustSec snapshot][db] lists no advisory for `miniscript`.
