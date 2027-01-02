@@ -1,4 +1,4 @@
-# BDK LocalChain oracle review
+# BDK chain oracle review
 
 Use [`bdk_chain` 0.23.4][chain] and its sibling [`bdk_core` 0.6.4][core]
 only in Rust differential tests. The `chain-0.23.4` tag and both published
@@ -50,6 +50,31 @@ anchor. BDK trusts ancestry across gaps. Check retained header bytes
 separately. Proof of work and best-chain selection fall outside LocalChain.
 Use bounded public fixtures.
 
+## Transaction graph
+
+M5.T02 uses the same pins and features. [`TxGraph::insert_tx`][tx]
+combines witnesses independently per input. Prefer a nonempty stack,
+then fewer serialized bytes including the CompactSize item count.
+At equal size, compare the sequence of CompactSize-prefixed items
+without that count. The pinned [Rust witness][wit] stores the item
+bytes before its offset table. Equal item bytes give equal offsets.
+A strict prefix of a complete set of items cannot tie in wire size.
+
+Use [`initial_changeset`][state] for sighting times before a body arrives.
+A confirmation identifies a block and a time. Several confirmations may
+coexist. Compare [direct conflicts][conflict] by input position and txid,
+sorting BDK's unordered spender sets by internal hash bytes. Keep each
+shared input. A null prevout creates no edge.
+
+The [differential suite](../differential/tests/tx_graph.rs) uses complete
+transactions within the M1 serialization bounds. It compares queries
+after every update in both directions. It does not infer spend validity
+or select an active branch.
+
+[tx]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L667-L765
+[wit]: https://github.com/rust-bitcoin/rust-bitcoin/blob/ae0d8bba6687e12e4f31930ed11fcac643ccbb7c/bitcoin/src/blockdata/witness.rs#L62-L79
+[state]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L962-L978
+[conflict]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L565-L585
 [chain]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/Cargo.toml
 [core]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/core/Cargo.toml
 [chain-archive]: https://static.crates.io/crates/bdk_chain/bdk_chain-0.23.4.crate

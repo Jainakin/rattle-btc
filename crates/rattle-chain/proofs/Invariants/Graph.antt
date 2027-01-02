@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Graph {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Graph as model
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub graph-index : given.graph-index-given
+graph-index = record {
+    loop-input = λ now. model.index (model.spenders now.map.old) now.id now.input-iterator
+        ≡ model.index (model.spenders now.args.map.old) now.id now.inputs.now;
+}
+
+abbrev pub graph-append : given.graph-append-given
+graph-append = record {
+    loop-other = λ now. foldl (model.except now.id now.vin) now.out now.other-iterator
+        ≡ foldl (model.except now.id now.vin) now.args.out now.spenders.now;
+}
+
+abbrev pub graph-impl-TxGraph-direct_conflicts : given.graph-impl-TxGraph-direct_conflicts-given
+graph-impl-TxGraph-direct_conflicts = record {
+    loop-input = λ now. model.conflicts (model.spenders now.self.now.spends) now.id
+        now.input-iterator now.vin now.out ≡ model.conflicts (model.spenders now.self.now.spends)
+        now.id now.tx.now.inputs 0 [];
+}

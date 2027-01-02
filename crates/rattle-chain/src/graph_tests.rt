@@ -1,0 +1,62 @@
+use super::{Conflict, TxGraph};
+use rattle_bitcoin::{AbsoluteLockTime, Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version};
+
+fn spending(point: OutPoint, time: u32) -> Transaction {
+    let input = TxIn {
+        previous_output: point,
+        script_sig: Vec::new(),
+        sequence: Sequence::from_consensus(u32::MAX),
+        witness: Vec::new(),
+    };
+    let output = TxOut {
+        value: Amount::from_sat(7).unwrap(),
+        script_pubkey: Vec::from([0x51]),
+    };
+    Transaction {
+        version: Version::from_consensus(2),
+        inputs: Vec::from([input]),
+        outputs: Vec::from([output]),
+        lock_time: AbsoluteLockTime::from_consensus(time),
+    }
+}
+
+#[test]
+fn outpoints_survive_late_parents_and_competing_spends() -> u8 {
+    let mut graph = TxGraph::new();
+    let null = OutPoint::new(Txid::from_internal([0; 32]), u32::MAX);
+    let parent = spending(null, 0);
+    let Some(id) = parent.txid() else { return 1; };
+    let first = OutPoint::new(id, 0);
+    let absent = OutPoint::new(id, 1);
+    let Some(a) = graph.insert_tx(spending(first, 1)) else { return 2; };
+    if graph.get_txout(first).is_some() || graph.outspends(first) != &[a] { return 3; }
+    if graph.insert_tx(parent) != Some(id) || graph.insert_tx(spending(first, 1)) != Some(a) {
+        return 4;
+    }
+    let Some(output) = graph.get_txout(first) else { return 5; };
+    if output.value.to_sat() != 7 || graph.get_txout(absent).is_some()
+        || !graph.outspends(null).is_empty() || !graph.outspends(absent).is_empty()
+    {
+        return 6;
+    }
+    let Some(b) = graph.insert_tx(spending(first, 2)) else { return 7; };
+    if graph.outspends(first).len() != 2 { return 8; }
+    let Some(tx) = graph.get_tx(a) else { return 9; };
+    let Some(hits) = graph.direct_conflicts(tx) else { return 10; };
+    if hits.as_slice() != &[Conflict { vin: 0, txid: b }] { return 11; }
+    0
+}
+
+#[test]
+fn reject_unencodable_body_without_losing_observations() -> u8 {
+    let mut graph = TxGraph::new();
+    let id = Txid::from_internal([2; 32]);
+    graph.insert_seen_at(id, 7);
+    let point = OutPoint::new(id, 0);
+    let mut tx = spending(point, 3);
+    tx.inputs = Vec::new();
+    if graph.insert_tx(tx).is_some() || !graph.outspends(point).is_empty() { return 1; }
+    let Some(seen) = graph.seen(id) else { return 2; };
+    if seen.first != 7 || seen.last != 7 { return 3; }
+    0
+}

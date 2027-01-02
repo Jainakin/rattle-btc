@@ -1,0 +1,214 @@
+//! Choose a witness independently for each input of a shared transaction body.
+use rattle_bitcoin::{Transaction, TxIn, TxOut, encode_compact_size};
+use std::clone::ExactClone;
+use std::cmp::Ordering;
+
+ghost { use Rattle.rattle_bitcoin.specs.Compact as wire };
+ghost { use Rattle.rattle_chain.specs.Variants as model };
+
+fn duplicate<T: Clone + ExactClone>(item: &T) -> T
+    ensures { result ≡ item.now }
+{
+    item.clone()
+}
+
+fn width(n: usize) -> usize
+    ensures { result ≡ length (wire.encode n) }
+{
+    if n < 253 { return 1; }
+    if n <= 65_535 { return 3; }
+    if n <= 4_294_967_295 { return 5; }
+    9
+}
+
+fn size(items: &[Vec<u8>]) -> Option<usize>
+    ensures { elim result [ Some n ↦ n ≡ model.size items.now | None ↦ ⊤ ] }
+{
+    let mut n = width(items.len());
+    for item in items {
+        n = n.checked_add(width(item.len()))?.checked_add(item.len())?;
+    }
+    Some(n)
+}
+
+// Witness::Ord compares the encoded fields without the leading count.
+// Equal fields have identical offsets in the trailing Rust index.
+fn item_cmp(x: &[u8], y: &[u8]) -> Ordering
+    ensures { result ≡ model.item_cmp x.now y.now }
+{
+    let a = encode_compact_size(x.len() as u64);
+    let b = encode_compact_size(y.len() as u64);
+    a.as_slice().cmp(&b.as_slice()).then(x.cmp(&y))
+}
+
+fn compare(left: &[Vec<u8>], right: &[Vec<u8>]) -> Ordering
+    ensures { result ≡ model.compare left.now right.now }
+{
+    let mut rest = right;
+    for item in left {
+        let Some((other, tail)) = rest.split_first() else { return Ordering::Greater; };
+        match item_cmp(item.as_slice(), other.as_slice()) {
+            Ordering::Less => return Ordering::Less,
+            Ordering::Greater => return Ordering::Greater,
+            Ordering::Equal => rest = tail,
+        }
+    }
+    match rest.split_first() {
+        None => Ordering::Equal,
+        Some(_) => Ordering::Less,
+    }
+}
+
+fn rank(a: &[Vec<u8>], b: &[Vec<u8>]) -> Option<Ordering>
+    ensures { elim result [ Some o ↦ o ≡ model.rank a.now b.now | None ↦ ⊤ ] }
+{
+    match a.is_empty().cmp(&b.is_empty()) {
+        Ordering::Less => return Some(Ordering::Less),
+        Ordering::Greater => return Some(Ordering::Greater),
+        Ordering::Equal => {}
+    }
+    match size(a)?.cmp(&size(b)?) {
+        Ordering::Less => Some(Ordering::Less),
+        Ordering::Greater => Some(Ordering::Greater),
+        Ordering::Equal => Some(compare(a, b)),
+    }
+}
+
+fn merge_input(a: &TxIn, b: &TxIn) -> Option<TxIn>
+    ensures { elim result [ Some x ↦ x ≡ model.merge_input a.now b.now | None ↦ ⊤ ] }
+{
+    let witness = match rank(a.witness.as_slice(), b.witness.as_slice())? {
+        Ordering::Greater => duplicate(&b.witness),
+        _ => duplicate(&a.witness),
+    };
+    Some(TxIn {
+        previous_output: a.previous_output, script_sig: a.script_sig.as_slice().to_vec(),
+        sequence: a.sequence, witness,
+    })
+}
+
+fn inputs(left: &[TxIn], right: &[TxIn]) -> Option<Vec<TxIn>>
+    ensures {
+        elim result [ Some xs ↦ model.inputs left.now right.now [] ≡ Some xs | None ↦ ⊤ ]
+    }
+{
+    let mut out = Vec::new();
+    let mut rest = right;
+    for item in left {
+        let (other, tail) = rest.split_first()?;
+        out.push(merge_input(item, other)?);
+        rest = tail;
+    }
+    if !rest.is_empty() { return None; }
+    Some(out)
+}
+
+fn copy_output(item: &TxOut) -> TxOut
+    ensures { result ≡ item.now }
+{
+    TxOut { value: item.value, script_pubkey: item.script_pubkey.as_slice().to_vec() }
+}
+
+fn outputs(items: &[TxOut]) -> Vec<TxOut>
+    ensures { result ≡ items.now }
+{
+    let mut out = Vec::new();
+    for item in items {
+        out.push(copy_output(item));
+    }
+    out
+}
+
+pub(crate) fn combine(original: &Transaction, other: &Transaction) -> Option<Transaction>
+    ensures {
+        elim result [ Some tx ↦ model.combine original.now other.now ≡ Some tx | None ↦ ⊤ ]
+    }
+{
+    Some(Transaction {
+        version: original.version,
+        inputs: inputs(original.inputs.as_slice(), other.inputs.as_slice())?,
+        outputs: outputs(original.outputs.as_slice()),
+        lock_time: original.lock_time,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::combine;
+    use rattle_bitcoin::{AbsoluteLockTime, Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version};
+
+    type Stack = Vec<Vec<u8>>;
+
+    fn input(vout: u32, witness: Stack) -> TxIn {
+        TxIn {
+            previous_output: OutPoint::new(Txid::from_internal([9; 32]), vout),
+            script_sig: Vec::from([0x51]),
+            sequence: Sequence::from_consensus(7),
+            witness,
+        }
+    }
+
+    fn pair(first: Stack, second: Stack) -> Option<Transaction> {
+        Some(Transaction {
+            version: Version::from_consensus(2),
+            inputs: Vec::from([input(1, first), input(2, second)]),
+            outputs: Vec::from([TxOut {
+                value: Amount::from_sat(23)?, script_pubkey: Vec::from([0x52]),
+            }]),
+            lock_time: AbsoluteLockTime::from_consensus(11),
+        })
+    }
+
+    fn both_orders(a: &Transaction, b: &Transaction, expected: &Transaction) -> bool {
+        let Some(bytes) = expected.encode(true) else { return false; };
+        let Some(left) = combine(a, b) else { return false; };
+        let Some(right) = combine(b, a) else { return false; };
+        let Some(replay) = combine(&left, &left) else { return false; };
+        left.encode(true) == expected.encode(true) && right.encode(true) == expected.encode(true)
+            && replay.encode(true) == Some(bytes)
+    }
+
+    fn empty_items(count: usize) -> Stack {
+        let mut items = Vec::new();
+        for _step in 0..count { items.push(Vec::new()); }
+        items
+    }
+
+    #[test]
+    fn prefers_nonempty_then_smaller_per_input() -> u8 {
+        let Some(a) = pair(empty_items(1), empty_items(3)) else { return 1; };
+        let Some(mut b) = pair(Vec::new(), Vec::from([Vec::from([255])])) else { return 2; };
+        let Some(want) = pair(empty_items(1), Vec::from([Vec::from([255])])) else { return 3; };
+        if !both_orders(&a, &b, &want) { return 4; }
+        b.inputs.push(input(3, Vec::new()));
+        if combine(&a, &b).is_some() || combine(&b, &a).is_some() { return 5; }
+        0
+    }
+
+    #[test]
+    fn compares_item_bytes_without_item_count() -> u8 {
+        let Some(a) = pair(Vec::from([Vec::from([0])]), Vec::from([Vec::from([1, 2])])) else { return 1; };
+        let Some(b) = pair(empty_items(2), Vec::from([Vec::from([1, 3])])) else { return 2; };
+        let Some(want) = pair(empty_items(2), Vec::from([Vec::from([1, 2])])) else { return 3; };
+        if !both_orders(&a, &b, &want) { return 4; }
+        0
+    }
+
+    fn stack_252() -> Stack {
+        let mut items = Vec::from([Vec::from([1, 2])]);
+        for _step in 0..251 { items.push(Vec::new()); }
+        items
+    }
+
+    #[test]
+    fn compact_size_count_width_and_little_endian_tie() -> u8 {
+        // 252 items use 255 bytes here. The extra empty item makes
+        // the count three bytes wide, bringing 253 empty items to 256.
+        // The second input ties in size. fd 00 01 sorts before fd fd 00.
+        let Some(a) = pair(stack_252(), Vec::from([[0; 253].to_vec(), [0; 3].to_vec()])) else { return 1; };
+        let Some(b) = pair(empty_items(253), Vec::from([[0; 256].to_vec(), Vec::new()])) else { return 2; };
+        let Some(want) = pair(stack_252(), Vec::from([[0; 256].to_vec(), Vec::new()])) else { return 3; };
+        if !both_orders(&a, &b, &want) { return 4; }
+        0
+    }
+}

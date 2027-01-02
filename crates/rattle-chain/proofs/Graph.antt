@@ -1,0 +1,43 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Graph {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+use Rattle.rattle_chain.crate.needs {𝓁} as needs
+use Rattle.rattle_chain.specs.Graph as model
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from native.List use get_elem?-eq-none
+from std.Path use ◌≡◌
+
+pub graph-impl-TxGraph-get_txout-returns : needs.graph-impl-TxGraph-get_txout-returns-goal
+graph-impl-TxGraph-get_txout-returns it = grind (get_elem?-eq-none)
+
+pub graph-same_body-returns : needs.graph-same_body-returns-goal
+graph-same_body-returns it = grind_qf (same_bytes it.args.left.now it.args.right.now)
+
+-- Lift the ordered-map contract to all queries, including untouched keys.
+pub graph-write_body-returns : needs.graph-write_body-returns-goal
+graph-write_body-returns it =
+    let changed = it.insert.ensures.value.1 in
+    λ i q.
+      let found = lookup-inserted text_total it.args.key it.args.tx q it.args.map.old
+          (changed.0).0.ascends in
+      let answer : model.bodies it.args.map.new q
+          ≡ model.replace (model.bodies it.args.map.old) it.args.key it.args.tx q =
+            grind_qf (changed.1, found) in
+      answer i
+
+pub graph-publish-returns : needs.graph-publish-returns-goal
+graph-publish-returns it =
+    let changed = it.insert.ensures.value.1 in
+    λ i q.
+      let found = lookup-inserted text_total it.args.key it.args.ids q it.args.map.old
+          (changed.0).0.ascends in
+      let answer : model.spenders it.args.map.new q
+          ≡ model.publish (model.spenders it.args.map.old) it.args.key it.args.ids q =
+            grind_qf (changed.1, found) in
+      answer i
+
+pub graph-write_spends-returns : needs.graph-write_spends-returns-goal
+graph-write_spends-returns it =
+    grind_qf (model.linked (model.spenders it.args.map.old) it.args.key it.args.id)

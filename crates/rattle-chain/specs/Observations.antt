@@ -1,0 +1,238 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Traits.Cmp use
+    by_ordering, equals_itself, flipped, nat_total, same_on_the_right, text_total, then_total, total_on
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, IsTotalOrder, Less, Ordering, and_then, is_eq, nat_cmp, reversed, text_cmp
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid
+from Rattle.rattle_chain.types use
+    Confirmation, Seen, observations-Anchor as Anchor, observations-Observation as Observation
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The loop copies the prefix until the key belongs before or at the
+-- current entry. Once inserted, it copies the remaining suffix verbatim.
+mod _ {A : Type 0} where
+  abbrev pub scan : (A → A → Ordering) → (A → A → A) → A → Bool → List A → List A → List A
+  scan _ _ x pending out [] = cond pending (out ++ [ x ]) out
+  scan cmp join x pending out (h ∷ t) = cond pending (elim (cmp x h) [
+    | Less ↦ scan cmp join x false ((out ++ [ x ]) ++ [ h ]) t
+    | Equal ↦ scan cmp join x false (out ++ [ join x h ]) t
+    | Greater ↦ scan cmp join x true (out ++ [ h ]) t
+  ]) (scan cmp join x false (out ++ [ h ]) t)
+
+  abbrev pub insert : (A → A → Ordering) → (A → A → A) → A → List A → List A
+  insert cmp join x = scan cmp join x true []
+
+  abbrev pub keep : A → A → A
+  keep x _ = x
+
+  -- Structural insertion has no accumulator, so the two update orders
+  -- can be compared at the first affected key.
+  abbrev put : (A → A → Ordering) → (A → A → A) → A → List A → List A
+  put _ _ x [] = [ x ]
+  put cmp join x (h ∷ t) = elim (cmp x h) [
+    | Less ↦ x ∷ h ∷ t
+    | Equal ↦ join x h ∷ t
+    | Greater ↦ h ∷ put cmp join x t
+  ]
+
+  record Laws (cmp : A → A → Ordering) (join : A → A → A) : Type 0 where
+    order : IsTotalOrder cmp
+    key : (x y z : A) → cmp (join x y) z ≡ cmp x z
+    swap : (x y : A) → cmp x y ≡ Equal → join x y ≡ join y x
+    swap_at : (x y z : A) → cmp x y ≡ Equal → join x (join y z) ≡ join y (join x z)
+    self : (x : A) → join x x ≡ x
+    absorb : (x y : A) → join x (join x y) ≡ join x y
+
+mod _ {A : Type 0} {cmp : A → A → Ordering} {join : A → A → A} where
+  copied : (x : A) (out xs : List A) → scan cmp join x false out xs ≡ out ++ xs
+  copied _ out [] = sym (append-nil out)
+  copied x out (h ∷ t) = copied x (out ++ [ h ]) t ∙ append_assoc out [ h ] t
+
+  placed : (x : A) (out xs : List A) → scan cmp join x true out xs ≡ out ++ put cmp join x xs
+  placed _ _ [] = refl
+  placed x out (h ∷ t) =
+      let before = copied x ((out ++ [ x ]) ++ [ h ]) t
+            ∙ append_assoc (out ++ [ x ]) [ h ] t ∙ append_assoc out [ x ] (h ∷ t) in
+      let tie = copied x (out ++ [ join x h ]) t
+            ∙ append_assoc out [ join x h ] t in
+      let after = placed x (out ++ [ h ]) t ∙ append_assoc out [ h ] (put cmp join x t) in
+      by_ordering (cmp x h) (λ e. grind_qf only (e, before))
+        (λ e. grind_qf only (e, tie)) (λ e. grind_qf only (e, after))
+
+  against_join : Laws cmp join → (x y z : A) → cmp x (join y z) ≡ cmp x y
+  against_join law x y z =
+      law.order.antisymm x (join y z) ∙ ap reversed (law.key y z x) ∙ sym (law.order.antisymm x y)
+
+  idempotent : Laws cmp join → (x : A) (xs : List A)
+      → put cmp join x (put cmp join x xs) ≡ put cmp join x xs
+  idempotent law x [] = grind_qf only (equals_itself law.order x, law.self x)
+  idempotent law x (h ∷ t) =
+      let same = equals_itself law.order x in
+      by_ordering (cmp x h)
+        (λ lt. grind_qf only (lt, same, law.self x))
+        (λ eq. grind_qf only (eq, against_join law x x h, same, law.absorb x h))
+        (λ gt. grind_qf only (gt, idempotent law x t))
+
+  commute : Laws cmp join → (x y : A) (xs : List A)
+      → put cmp join x (put cmp join y xs) ≡ put cmp join y (put cmp join x xs)
+  commute law x y [] = grind_qf only (law.order.antisymm y x, law.swap x y)
+  commute law x y (h ∷ t) =
+      let order = law.order in
+      let flip = order.antisymm y x in
+      let xy = against_join law x y h in
+      let yx = against_join law y x h in
+      by_ordering (cmp x h)
+        (λ a. by_ordering (cmp y h)
+          (λ b. grind_qf only (a, b, flip, law.swap x y))
+          (λ b. grind_qf only (a, b, flip, xy, same_on_the_right order x y h b))
+          (λ b. grind_qf only (a, b, flip, order.trans x h y a (flipped order b))))
+        (λ a. by_ordering (cmp y h)
+          (λ b. grind_qf only (a, b, flip, yx, same_on_the_right order y x h a))
+          (λ b. grind_qf only (a, b, xy, yx, flip, same_on_the_right order x y h b, law.swap_at x y h))
+          (λ b. grind_qf only (a, b, yx, same_on_the_right order y x h a)))
+        (λ a. by_ordering (cmp y h)
+          (λ b. grind_qf only (a, b, flip, order.trans y h x b (flipped order a)))
+          (λ b. grind_qf only (a, b, xy, same_on_the_right order x y h b))
+          (λ b. grind_qf only (a, b, commute law x y t)))
+
+  twice : (x y : A) (xs : List A)
+      → insert cmp join x (insert cmp join y xs) ≡ put cmp join x (put cmp join y xs)
+  twice x y xs = placed x [] (insert cmp join y xs) ∙ ap (put cmp join x) (placed y [] xs)
+
+  replay : Laws cmp join → (x : A) (xs : List A)
+      → insert cmp join x (insert cmp join x xs) ≡ insert cmp join x xs
+  replay law x xs = twice x x xs ∙ idempotent law x xs ∙ sym (placed x [] xs)
+
+  exchange : Laws cmp join → (x y : A) (xs : List A)
+      → insert cmp join x (insert cmp join y xs) ≡ insert cmp join y (insert cmp join x xs)
+  exchange law x y xs = twice x y xs ∙ commute law x y xs ∙ sym (twice y x xs)
+
+set_laws : {A : Type 0} {cmp : A → A → Ordering}
+    → IsTotalOrder cmp → ((x y : A) → cmp x y ≡ Equal → x ≡ y) → Laws cmp keep
+set_laws order unique = record {
+    order = order; key = λ _ _ _. refl; swap = unique;
+    swap_at = λ x y _. unique x y; self = λ _. refl; absorb = λ _ _. refl;
+}
+
+abbrev pub id_order : Txid → Txid → Ordering
+id_order x y = text_cmp x.bytes y.bytes
+
+id_total : IsTotalOrder id_order
+id_total = total_on (λ (x : Txid). x.bytes) text_total
+
+id_equal : (x y : Txid) → id_order x y ≡ Equal → x ≡ y
+id_equal x y eq = grind_qf only ((text_eq-eq x.bytes y.bytes).0 (ap is_eq eq))
+
+abbrev pub insert_id : Txid → List Txid → List Txid
+insert_id = insert id_order keep
+
+pub ids_commute : (a b : Txid) (xs : List Txid)
+    → insert_id a (insert_id b xs) ≡ insert_id b (insert_id a xs)
+ids_commute = exchange (set_laws id_total id_equal)
+
+pub ids_replay : (a : Txid) (xs : List Txid) → insert_id a (insert_id a xs) ≡ insert_id a xs
+ids_replay = replay (set_laws id_total id_equal)
+
+abbrev pub anchor_order : Anchor → Anchor → Ordering
+anchor_order x y =
+    and_then (id_order x.id y.id)
+      (and_then (nat_cmp x.value.block.height y.value.block.height)
+        (and_then (text_cmp x.value.block.hash.bytes y.value.block.hash.bytes)
+                  (nat_cmp x.value.time y.value.time)))
+
+anchor_total : IsTotalOrder anchor_order
+anchor_total = then_total (total_on (λ (x : Anchor). x.id) id_total)
+    (then_total (total_on (λ (x : Anchor). x.value.block.height) nat_total)
+      (then_total (total_on (λ (x : Anchor). x.value.block.hash.bytes) text_total)
+                  (total_on (λ (x : Anchor). x.value.time) nat_total)))
+
+anchor_equal : (x y : Anchor) → anchor_order x y ≡ Equal → x ≡ y
+anchor_equal x y eq =
+    let ids = id_equal x.id y.id (grind_qf only eq) in
+    let a = x.value.block.hash.bytes in
+    let b = y.value.block.hash.bytes in
+    let hashes = (text_eq-eq a b).0 (grind_qf only eq) in
+    grind_qf only (ids, hashes, eq)
+
+abbrev pub add_anchor : Anchor → List Anchor → List Anchor
+add_anchor = insert anchor_order keep
+
+abbrev pub anchored : List Anchor → Txid → Confirmation → List Anchor
+anchored xs id value = add_anchor (record { id = id; value = value }) xs
+
+abbrev pub collect : Txid → List Confirmation → Anchor → List Confirmation
+collect id out a = cond (is_eq (id_order id a.id)) (out ++ [ a.value ]) out
+
+abbrev pub anchors : List Anchor → Txid → List Confirmation
+anchors xs id = foldl (collect id) [] xs
+
+pub anchors_commute : (xs : List Anchor) (a b : Txid) (x y : Confirmation)
+    → anchored (anchored xs a x) b y ≡ anchored (anchored xs b y) a x
+anchors_commute xs a b x y = exchange (set_laws anchor_total anchor_equal)
+    (record { id = b; value = y }) (record { id = a; value = x }) xs
+
+pub anchors_replay : (xs : List Anchor) (a : Txid) (x : Confirmation)
+    → anchored (anchored xs a x) a x ≡ anchored xs a x
+anchors_replay xs a x = replay (set_laws anchor_total anchor_equal) (record { id = a; value = x }) xs
+
+abbrev pub observed_order : Observation → Observation → Ordering
+observed_order x y = id_order x.id y.id
+
+abbrev earlier : ℕ → ℕ → ℕ
+earlier a b = cond (ltb a b) a b
+
+abbrev later : ℕ → ℕ → ℕ
+later a b = cond (ltb b a) a b
+
+abbrev pub span : Observation → Observation → Observation
+span x y = record {
+    id = x.id;
+    value = record {
+        first = earlier x.value.first y.value.first;
+        last = later x.value.last y.value.last;
+    };
+}
+
+earliest : (a b c : ℕ) → earlier a (earlier b c) ≡ earlier b (earlier a c)
+earliest a b c = grind
+
+latest : (a b c : ℕ) → later a (later b c) ≡ later b (later a c)
+latest a b c = grind
+
+observation_laws : Laws observed_order span
+observation_laws = record {
+    order = total_on (λ (x : Observation). x.id) id_total;
+    key = λ _ _ _. refl;
+    swap = λ x y e. grind_qf only (id_equal x.id y.id e);
+    swap_at = λ x y z e. grind_qf only (id_equal x.id y.id e,
+        earliest x.value.first y.value.first z.value.first,
+        latest x.value.last y.value.last z.value.last);
+    self = λ _. grind;
+    absorb = λ _ _. grind;
+}
+
+abbrev pub add_time : Observation → List Observation → List Observation
+add_time = insert observed_order span
+
+abbrev pub event : Txid → ℕ → Observation
+event id time = record { id = id; value = record { first = time; last = time } }
+
+abbrev pub observed : List Observation → Txid → ℕ → List Observation
+observed xs id time = add_time (event id time) xs
+
+abbrev pub seen : Txid → List Observation → Option Seen
+seen _ [] = none
+seen id (x ∷ xs) = cond (is_eq (id_order id x.id)) (some x.value) (seen id xs)
+
+pub sightings_commute : (xs : List Observation) (a b : Txid) (x y : ℕ)
+    → observed (observed xs a x) b y ≡ observed (observed xs b y) a x
+sightings_commute xs a b x y = exchange observation_laws (event b y) (event a x) xs
+
+pub sightings_replay : (xs : List Observation) (a : Txid) (x : ℕ)
+    → observed (observed xs a x) a x ≡ observed xs a x
+sightings_replay xs a x = replay observation_laws (event a x) xs

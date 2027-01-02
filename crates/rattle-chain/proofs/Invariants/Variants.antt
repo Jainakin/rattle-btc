@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Variants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Variants as model
+from std.List use [], foldl, ◌++◌
+from std.Path use ◌≡◌
+
+abbrev pub variants-size : given.variants-size-given
+variants-size = record {
+    loop-item = λ now. foldl model.add_size now.n now.item-iterator ≡ model.size now.items.now;
+}
+
+abbrev pub variants-compare : given.variants-compare-given
+variants-compare = record {
+    loop-item = λ now. model.compare now.item-iterator now.rest.now
+        ≡ model.compare now.left.now now.right.now;
+}
+
+abbrev pub variants-inputs : given.variants-inputs-given
+variants-inputs = record {
+    loop-item = λ now. model.inputs now.item-iterator now.rest.now now.out
+        ≡ model.inputs now.left.now now.right.now [];
+}
+
+abbrev pub variants-outputs : given.variants-outputs-given
+variants-outputs = record {
+    loop-item = λ now. now.out ++ now.item-iterator ≡ now.items.now;
+}

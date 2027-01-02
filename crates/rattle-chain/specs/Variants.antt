@@ -1,0 +1,121 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Traits.Cmp use
+    Chains, bool_total, chains, equals_itself, list_total, nat_total, text_total, then_total, total_on
+from Rattle.core.specs.Lemmas.Traits.CmpLists use same_if_list_cmp
+from Rattle.core.specs.Traits.Cmp use
+    Equal, Greater, IsTotalOrder, Less, Ordering, and_then, bool_cmp, is_eq, list_cmp, nat_cmp,
+    reversed, text_cmp
+from Rattle.rattle_bitcoin.specs.Compact use encode
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, TxIn
+from native.Bool use eqb
+from native.List use length
+from std.Bool use Bool, cond
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub Stack : Type 0
+Stack = List Bytes
+
+abbrev pub prefix : Bytes → Bytes
+prefix x = encode (length x)
+
+abbrev pub add_size : ℕ → Bytes → ℕ
+add_size n x = n + length (prefix x) + length x
+
+abbrev pub size : Stack → ℕ
+size xs = foldl add_size (length (encode (length xs))) xs
+
+-- The item count contributes to size. Witness::Ord starts with the
+-- first item's CompactSize. Keeping item boundaries makes equality structural.
+abbrev pub item_cmp : Bytes → Bytes → Ordering
+item_cmp x y = and_then (text_cmp (prefix x) (prefix y)) (text_cmp x y)
+
+abbrev pub compare : Stack → Stack → Ordering
+compare = list_cmp item_cmp
+
+abbrev pub empty : Stack → Bool
+empty xs = eqb (length xs) 0
+
+abbrev pub rank : Stack → Stack → Ordering
+rank a b = and_then (bool_cmp (empty a) (empty b))
+    (and_then (nat_cmp (size a) (size b)) (compare a b))
+
+abbrev pub pick : Stack → Stack → Ordering → Stack
+pick a _ Less = a
+pick a _ Equal = a
+pick _ b Greater = b
+
+abbrev pub choose : Stack → Stack → Stack
+choose a b = pick a b (rank a b)
+
+abbrev pub merge_input : TxIn → TxIn → TxIn
+merge_input a b = record {
+    previous_output = a.previous_output; script_sig = a.script_sig; sequence = a.sequence;
+    witness = choose a.witness b.witness;
+}
+
+abbrev pub inputs : List TxIn → List TxIn → List TxIn → Option (List TxIn)
+inputs [] ys out = cond (eqb (length ys) 0) (some out) none
+inputs (_ ∷ _) [] _ = none
+inputs (a ∷ xs) (b ∷ ys) out = inputs xs ys (out ++ [ merge_input a b ])
+
+abbrev pub combine : Tx → Tx → Option Tx
+combine a b = elim (inputs a.inputs b.inputs []) [
+  | none ↦ none
+  | some ins ↦ some (record {
+        version = a.version; inputs = ins; outputs = a.outputs; lock_time = a.lock_time;
+    })
+]
+
+-- A comparator may tie distinct values. Here a tie also proves that
+-- the stacks themselves agree, down to every item boundary and byte.
+order : IsTotalOrder rank
+order = then_total (total_on empty bool_total)
+    (then_total (total_on size nat_total)
+        (list_total (then_total (total_on prefix text_total) text_total)))
+
+last_equal : (a b : Ordering) → and_then a b ≡ Equal → b ≡ Equal
+last_equal Less _ eq = absurd (grind only eq)
+last_equal Greater _ eq = absurd (grind only eq)
+last_equal Equal _ eq = eq
+
+same_item : (x y : Bytes) → item_cmp x y ≡ Equal → x ≡ y
+same_item x y eq =
+    let same = last_equal (text_cmp (prefix x) (prefix y)) (text_cmp x y) eq in
+    (text_eq-eq x y).0 (ap is_eq same)
+
+same : (a b : Stack) → rank a b ≡ Equal → a ≡ b
+same a b eq =
+    let sizes = nat_cmp (size a) (size b) in
+    let rest = last_equal (bool_cmp (empty a) (empty b)) (and_then sizes (compare a b)) eq in
+    same_if_list_cmp item_cmp a b (last_equal sizes (compare a b) rest) same_item
+
+swap : (a b : Stack) (o : Ordering) → rank a b ≡ o → pick a b o ≡ pick b a (reversed o)
+swap _ _ Less _ = refl
+swap _ _ Greater _ = refl
+swap a b Equal eq = same a b eq
+
+pub commutative : (a b : Stack) → choose a b ≡ choose b a
+commutative a b = swap a b (rank a b) refl ∙ ap (pick b a) (sym (order.antisymm b a))
+
+pub idempotent : (a : Stack) → choose a a ≡ a
+idempotent a = ap (pick a a) (equals_itself order a)
+
+-- Chains supplies the third comparison for each pair of adjacent comparisons.
+group : (a b c : Stack) (r s : Ordering)
+    → rank a b ≡ r → rank b c ≡ s → Chains r s (rank a c)
+    → choose (pick a b r) c ≡ choose a (pick b c s)
+group a b c Less Less p _ h = ap (pick a c) h ∙ sym (ap (pick a b) p)
+group a b c Less Equal p _ h = ap (pick a c) h ∙ sym (ap (pick a b) p)
+group _ _ _ Less Greater _ _ _ = refl
+group a b c Equal Less p _ h = ap (pick a c) h ∙ sym (ap (pick a b) p)
+group a b c Equal Equal p _ h = ap (pick a c) h ∙ sym (ap (pick a b) p)
+group _ _ _ Equal Greater _ _ _ = refl
+group a b c Greater Less p q _ = ap (pick b c) q ∙ sym (ap (pick a b) p)
+group a b c Greater Equal p q _ = ap (pick b c) q ∙ sym (ap (pick a b) p)
+group a b c Greater Greater _ q h = ap (pick b c) q ∙ sym (ap (pick a c) h)
+
+pub associative : (a b c : Stack) → choose (choose a b) c ≡ choose a (choose b c)
+associative a b c = group a b c (rank a b) (rank b c) refl refl (chains order a b c)

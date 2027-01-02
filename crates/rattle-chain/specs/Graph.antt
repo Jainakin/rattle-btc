@@ -1,0 +1,180 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp, text_cmp, text_eq
+from Rattle.rattle_bitcoin.specs.Hash use sha256d
+from Rattle.rattle_bitcoin.specs.Outpoint use all_zero, encode
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes, Tx, TxIn, TxOut, serialize
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid, outpoint-OutPoint as OutPoint
+from Rattle.rattle_chain.specs.Observations use insert_id, ids_commute, ids_replay
+use Rattle.rattle_chain.specs.Variants as witness
+from Rattle.rattle_chain.types use Conflict
+from Rattle.std.specs.Collections.BTree use BTreeMap, lookup
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub same_id : Txid → Txid → Bool
+same_id a b = list_eq (λ x y. is_eq (nat_cmp x y)) a.bytes b.bytes
+
+abbrev pub body_id : Tx → Txid
+body_id tx = record { bytes = sha256d (serialize tx false) }
+
+abbrev pub Bodies : Type 0
+Bodies = Bytes → Option Tx
+
+abbrev pub bodies : BTreeMap Bytes Tx → Bodies
+bodies entries key = lookup (text_cmp key) entries
+
+abbrev pub replace : Bodies → Bytes → Tx → Bodies
+replace table key tx q = cond (text_eq q key) (some tx) (table q)
+
+abbrev pub output : Bodies → OutPoint → Option TxOut
+output table p = elim (table p.txid.bytes) [
+  | none ↦ none
+  | some tx ↦ get_elem? tx.outputs p.vout
+]
+
+-- The same non-witness body can have several witness encodings.
+abbrev pub candidate : Option Tx → Tx → Option Tx
+candidate none incoming = some incoming
+candidate (some original) incoming = witness.combine original incoming
+
+abbrev pub Stored : Bodies → Bodies → Txid → Tx → Type 0
+Stored before after id incoming = elim (candidate (before id.bytes) incoming) [
+  | none ↦ false ≡ true
+  | some t ↦ (serialize t false ≡ serialize incoming false)
+      × (after ≡ replace before id.bytes t)
+]
+
+abbrev pub Edges : Type 0
+Edges = Bytes → List Txid
+
+abbrev pub spenders : BTreeMap Bytes (List Txid) → Edges
+spenders index key = elim (lookup (text_cmp key) index) [
+  | none ↦ []
+  | some ids ↦ ids
+]
+
+abbrev pub publish : Edges → Bytes → List Txid → Edges
+publish edges key ids q = cond (text_eq q key) ids (edges q)
+
+abbrev pub link : Edges → Bytes → Txid → Edges
+link edges key id q = cond (text_eq q key) (insert_id id (edges q)) (edges q)
+
+pub linked : (s : Edges) (key : Bytes) (id : Txid)
+    → publish s key (insert_id id (s key)) ≡ link s key id
+linked s key id = λ i q.
+    let answer : publish s key (insert_id id (s key)) q ≡ link s key id q =
+        grind_qf only ((text_eq-eq q key).0) in
+    answer i
+
+abbrev pub skip : OutPoint → Bool
+skip p = eqb p.vout 4294967295 && all_zero p.txid.bytes
+
+abbrev pub edge : Txid → Edges → TxIn → Edges
+edge id edges input = cond (skip input.previous_output) edges
+    (link edges (encode input.previous_output) id)
+
+abbrev pub index : Edges → Txid → List TxIn → Edges
+index edges id xs = foldl (edge id) edges xs
+
+abbrev pub except : Txid → ℕ → List Conflict → Txid → List Conflict
+except id vin out other = cond (same_id id other) out
+    (out ++ [ record { vin = vin; txid = other } ])
+
+abbrev pub conflicts : Edges → Txid → List TxIn → ℕ → List Conflict → List Conflict
+conflicts _ _ [] _ out = out
+conflicts edges id (input ∷ rest) vin out =
+    conflicts edges id rest (vin + 1)
+      (foldl (except id vin) out (edges (encode input.previous_output)))
+
+-- Reordering two distinct body writes does not change any lookup.
+pub independent : (table : Bodies) (a b : Bytes) (x y : Tx)
+    → text_eq a b ≡ false
+    → replace (replace table a x) b y ≡ replace (replace table b y) a x
+independent table a b x y different = λ i q.
+    let answer : replace (replace table a x) b y q ≡ replace (replace table b y) a x q =
+        grind_qf only (different, (text_eq-eq q a).0, (text_eq-eq q b).0, (text_eq-eq a a).1 refl) in
+    answer i
+
+-- Both transactions can spend the same output. The reverse index is
+-- still identical after either order of their input updates.
+pub link_commutes : (s : Edges) (a b : Bytes) (x y : Txid)
+    → link (link s a x) b y ≡ link (link s b y) a x
+link_commutes s a b x y = λ i q.
+    let answer : link (link s a x) b y q ≡ link (link s b y) a x q =
+        grind_qf only (ids_commute x y (s q)) in
+    answer i
+
+pub link_replay : (s : Edges) (a : Bytes) (x : Txid)
+    → link (link s a x) a x ≡ link s a x
+link_replay s a x = λ i q.
+    let answer : link (link s a x) a x q ≡ link s a x q =
+        grind_qf only (ids_replay x (s q)) in
+    answer i
+
+edge_commutes : (s : Edges) (a b : TxIn) (x y : Txid)
+    → edge y (edge x s a) b ≡ edge x (edge y s b) a
+edge_commutes s a b x y =
+    grind_qf only (link_commutes s (encode a.previous_output) (encode b.previous_output) x y)
+
+push_through : (s : Edges) (x y : Txid) (a : TxIn) (bs : List TxIn)
+    → index (edge x s a) y bs ≡ edge x (index s y bs) a
+push_through _ _ _ _ [] = refl
+push_through s x y a (b ∷ bs) =
+    ap (λ t. index t y bs) (edge_commutes s a b x y)
+    ∙ push_through (edge y s b) x y a bs
+
+pub index_commutes : (s : Edges) (x y : Txid) (xs bs : List TxIn)
+    → index (index s x xs) y bs ≡ index (index s y bs) x xs
+index_commutes _ _ _ [] _ = refl
+index_commutes s x y (a ∷ rest) bs =
+    index_commutes (edge x s a) x y rest bs
+    ∙ ap (λ t. index t x rest) (push_through s x y a bs)
+
+edge_replay : (s : Edges) (x : Txid) (a : TxIn)
+    → edge x (edge x s a) a ≡ edge x s a
+edge_replay s x a = grind_qf only (link_replay s (encode a.previous_output) x)
+
+pub index_replay : (s : Edges) (x : Txid) (inputs : List TxIn)
+    → index (index s x inputs) x inputs ≡ index s x inputs
+index_replay _ _ [] = refl
+index_replay s x (a ∷ tail) =
+    let move = push_through (edge x s a) x x a tail in
+    let same = edge_replay s x a in
+    let once = index_replay (edge x s a) x tail in
+    grind_qf only (move, same, once)
+
+-- Recover the stored value only under the successful-write premise.
+written : (old next : Bodies) (key : Txid) (tx : Tx)
+    → Stored old next key tx → next ≡ replace old key.bytes
+        (elim (candidate (old key.bytes) tx) [ none ↦ tx | some t ↦ t ])
+written old next key tx ok = grind_qf only ok
+
+-- A successful insert publishes one body and a whole input list. For
+-- two different IDs, changing either one's witnesses cannot influence
+-- which variant is selected for the other.
+pub independent_updates : (base a b ab ba : Bodies) (s : Edges)
+    (x y : Txid) (u v : Tx) → text_eq x.bytes y.bytes ≡ false
+    → Stored base a x u → Stored base b y v → Stored a ab y v → Stored b ba x u
+    → (ab ≡ ba) × (index (index s x u.inputs) y v.inputs ≡ index (index s y v.inputs) x u.inputs)
+independent_updates base a b ab ba s x y u v different first second xy yx =
+    let reverse : text_eq y.bytes x.bytes ≡ false =
+        grind_qf only (different, (text_eq-eq y.bytes x.bytes).0, (text_eq-eq x.bytes x.bytes).1 refl) in
+    let stays_a : a y.bytes ≡ base y.bytes = grind_qf only (first, reverse) in
+    let stays_b : b x.bytes ≡ base x.bytes = grind_qf only (second, different) in
+    let left : Tx = elim (candidate (base x.bytes) u) [ none ↦ u | some t ↦ t ] in
+    let right : Tx = elim (candidate (base y.bytes) v) [ none ↦ v | some t ↦ t ] in
+    let left_last : ba ≡ replace b x.bytes left =
+        grind_qf only (written b ba x u yx, stays_b) in
+    let right_last : ab ≡ replace a y.bytes right =
+        grind_qf only (written a ab y v xy, stays_a) in
+    let together = right_last
+          ∙ ap (λ table. replace table y.bytes right) (written base a x u first)
+          ∙ independent base x.bytes y.bytes left right different
+          ∙ sym (ap (λ table. replace table x.bytes left) (written base b y v second))
+          ∙ sym left_last in
+    (together, index_commutes s x y u.inputs v.inputs)

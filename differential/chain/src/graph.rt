@@ -1,0 +1,113 @@
+//! Graph operations use little-endian integers and internal hash bytes.
+use crate::read_id;
+use rattle_bitcoin::{OutPoint, Transaction, Txid};
+use rattle_chain::{Confirmation, TxGraph};
+
+pub(crate) const LIMIT: usize = 16_777_216;
+
+fn write(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+    if out.len().checked_add(bytes.len())? > LIMIT { return None; }
+    out.extend_from_bytes(bytes);
+    Some(())
+}
+
+fn number(out: &mut Vec<u8>, n: usize) -> Option<()> {
+    write(out, &u32::try_from(n).ok()?.to_le_bytes())
+}
+
+fn found(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+    write(out, &[1])?;
+    number(out, bytes.len())?;
+    write(out, bytes)
+}
+
+pub(crate) fn check(input: &[u8]) -> Option<Vec<u8>> {
+    let mut graph = TxGraph::new();
+    let mut out = Vec::new();
+    let mut rest = input;
+    for _ in input {
+        if rest.is_empty() { break; }
+        let (op, tail) = rest.split_first()?;
+        if *op == 0 {
+            let (size, tail) = tail.split_first_chunk::<4>()?;
+            let len = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+            let (bytes, tail) = tail.split_at_checked(len)?;
+            graph.insert_tx(Transaction::decode(bytes)?)?;
+            rest = tail;
+            continue;
+        }
+        let (raw, tail) = tail.split_first_chunk::<32>()?;
+        let id = Txid::from_internal(*raw);
+        rest = tail;
+        match *op {
+            1 => {
+                let (block, tail) = read_id(rest)?;
+                let (time, tail) = tail.split_first_chunk::<8>()?;
+                graph.insert_anchor(id, Confirmation { block, time: u64::from_le_bytes(*time) });
+                rest = tail;
+            },
+            2 => {
+                let (time, tail) = rest.split_first_chunk::<8>()?;
+                graph.insert_seen_at(id, u64::from_le_bytes(*time));
+                rest = tail;
+            },
+            3 => {
+                if let Some(tx) = graph.get_tx(id) {
+                    found(&mut out, tx.encode(true)?.as_slice())?;
+                } else {
+                    write(&mut out, &[0])?;
+                }
+            },
+            4 => {
+                if let Some(seen) = graph.seen(id) {
+                    write(&mut out, &[1])?;
+                    write(&mut out, &seen.first.to_le_bytes())?;
+                    write(&mut out, &seen.last.to_le_bytes())?;
+                } else {
+                    write(&mut out, &[0])?;
+                }
+            },
+            5 => {
+                let anchors = graph.anchors(id);
+                number(&mut out, anchors.len())?;
+                for anchor in anchors.as_slice() {
+                    write(&mut out, &anchor.block.height.to_le_bytes())?;
+                    write(&mut out, &anchor.block.hash.to_internal())?;
+                    write(&mut out, &anchor.time.to_le_bytes())?;
+                }
+            },
+            6 | 7 => {
+                let (vout, tail) = rest.split_first_chunk::<4>()?;
+                let point = OutPoint::new(id, u32::from_le_bytes(*vout));
+                rest = tail;
+                if *op == 6 {
+                    if let Some(output) = graph.get_txout(point) {
+                        found(&mut out, output.encode()?.as_slice())?;
+                    } else {
+                        write(&mut out, &[0])?;
+                    }
+                } else {
+                    let spenders = graph.outspends(point);
+                    number(&mut out, spenders.len())?;
+                    for spender in spenders {
+                        write(&mut out, &spender.to_internal())?;
+                    }
+                }
+            },
+            8 => {
+                if let Some(tx) = graph.get_tx(id) {
+                    let conflicts = graph.direct_conflicts(tx)?;
+                    number(&mut out, conflicts.len())?;
+                    for conflict in conflicts.as_slice() {
+                        number(&mut out, conflict.vin)?;
+                        write(&mut out, &conflict.txid.to_internal())?;
+                    }
+                } else {
+                    number(&mut out, 0)?;
+                }
+            },
+            _ => return None,
+        }
+    }
+    Some(out)
+}
