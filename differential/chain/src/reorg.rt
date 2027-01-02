@@ -1,0 +1,87 @@
+//! R carries a genesis hash, graph observations, a mandatory delimiter
+//! and a sequence of apply, rollback and snapshot commands.
+use crate::{graph, read_id, utxo};
+use crate::graph::{number, write};
+use rattle_bitcoin::{BlockHash, BlockHeader, Transaction};
+use rattle_chain::{LocalChain, Reorg, TxGraph, Watch};
+
+fn start(input: &[u8]) -> Option<(Reorg, &[u8])> {
+    let (genesis, mut rest) = input.split_first_chunk::<32>()?;
+    let mut txs = TxGraph::new();
+    for _ in input {
+        let (op, tail) = rest.split_first()?;
+        if *op == 3 {
+            let chain = LocalChain::from_genesis_hash(BlockHash::from_internal(*genesis));
+            return Some((Reorg::new(chain, txs), tail));
+        }
+        rest = graph::insert(&mut txs, *op, tail)?;
+    }
+    None
+}
+
+fn transactions(input: &[u8]) -> Option<(Vec<Transaction>, &[u8])> {
+    let (count, mut rest) = input.split_first_chunk::<4>()?;
+    let n = u32::from_le_bytes(*count);
+    if n > u32::try_from(rest.len() / 4).ok()? { return None; }
+    let mut txs = Vec::new();
+    for _ in 0..n {
+        let (size, tail) = rest.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        let (bytes, tail) = tail.split_at_checked(len)?;
+        txs.push(Transaction::decode(bytes)?);
+        rest = tail;
+    }
+    Some((txs, rest))
+}
+
+fn snapshot(out: &mut Vec<u8>, state: &Reorg, watched: &[Watch]) -> Option<()> {
+    let chain = state.chain();
+    let graph = state.graph();
+    let points = chain.checkpoints();
+    number(out, points.len())?;
+    for point in points {
+        write(out, &point.block.height.to_le_bytes())?;
+        write(out, &point.block.hash.to_internal())?;
+    }
+    let ids = graph.canonical(chain)?;
+    number(out, ids.len())?;
+    for id in ids.as_slice() {
+        write(out, &id.to_internal())?;
+    }
+    let set = graph.track(chain, watched)?;
+    utxo::snapshot(out, &set)
+}
+
+pub(crate) fn check(input: &[u8]) -> Option<Vec<u8>> {
+    let (mut state, mut rest) = start(input)?;
+    let mut out = Vec::new();
+    for _ in input {
+        if rest.is_empty() { break; }
+        let (op, tail) = rest.split_first()?;
+        match *op {
+            4 => {
+                let (height, tail) = tail.split_first_chunk::<4>()?;
+                let (bytes, tail) = tail.split_first_chunk::<80>()?;
+                let header = BlockHeader::decode(bytes)?;
+                let (txs, tail) = transactions(tail)?;
+                let ok = state.apply_block(u32::from_le_bytes(*height), header, txs.as_slice());
+                write(&mut out, &[ok as u8])?;
+                rest = tail;
+            },
+            5 => {
+                let (expected, tail) = read_id(tail)?;
+                let ok = state.rollback(expected);
+                write(&mut out, &[ok as u8])?;
+                rest = tail;
+            },
+            6 => {
+                let (count, tail) = tail.split_first_chunk::<4>()?;
+                let (watched, tail) = utxo::read_watches(u32::from_le_bytes(*count), tail)?;
+                snapshot(&mut out, &state, watched.as_slice())?;
+                rest = tail;
+            },
+            _ => return None,
+        }
+    }
+    Some(out)
+}

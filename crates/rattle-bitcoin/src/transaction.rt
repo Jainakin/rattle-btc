@@ -12,7 +12,7 @@ ghost { from std.List use foldl };
 
 pub(crate) const MAX_BYTES: usize = 4_000_000;
 
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct TxIn {
     pub previous_output: OutPoint,
     pub script_sig: Vec<u8>,
@@ -20,13 +20,13 @@ pub struct TxIn {
     pub witness: Vec<Vec<u8>>,
 }
 
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct TxOut {
     pub value: Amount,
     pub script_pubkey: Vec<u8>,
 }
 
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct Transaction {
     pub version: Version,
     pub inputs: Vec<TxIn>,

@@ -1,0 +1,122 @@
+from Prim.Native.Nat use ℕ, suc, zero
+from Rattle.rattle_bitcoin.specs.Transaction use Tx, TxIn
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid
+from Rattle.rattle_chain.specs.Active use Positions, find, select, source
+from Rattle.rattle_chain.specs.Graph use Bodies, bodies, same_id, skip
+from Rattle.rattle_chain.specs.Ties use ordered
+from Rattle.rattle_chain.types use LocalChain, Position, TxGraph
+from Rattle.std.specs.Collections.BTree use is_some
+from native.Bool use ltb
+from native.List use length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, append_assoc, foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub Ids : Type 0
+Ids = List Txid
+
+abbrev pub contains : Ids → Txid → Bool
+contains [] _ = false
+contains (x ∷ xs) id = same_id x id || contains xs id
+
+-- Null prevouts and bodies outside the local graph create no dependency.
+abbrev pub parents : Bodies → Ids → List TxIn → Bool
+parents _ _ [] = true
+parents table prior (x ∷ xs) =
+    let p = x.previous_output in
+    (skip p || not (is_some (table p.txid.bytes)) || contains prior p.txid)
+        && parents table prior xs
+
+abbrev pub ready : Bodies → Ids → Txid → Bool
+ready table prior id = elim (table id.bytes) [
+  | none ↦ false
+  | some tx ↦ parents table prior tx.inputs
+]
+
+abbrev pub emit : Bodies → Ids → Ids → Txid → Ids
+emit table prior out id = cond (not (contains prior id) && ready table prior id)
+    (out ++ [ id ]) out
+
+abbrev pub layer : Bodies → Ids → Ids → Ids
+layer table prior = foldl (emit table prior) []
+
+-- Every productive round consumes at least one ID. Freeze the prefix
+-- while collecting a level, so children cannot jump into their parents' level.
+unfoldable pub rounds : ℕ → Bodies → Ids → Ids → Ids
+rounds zero _ _ prior = prior
+rounds (suc n) table ids prior = let next = layer table prior ids in
+    cond (ltb 0 (length next)) (rounds n table ids (prior ++ next)) prior
+
+abbrev pub complete : Ids → Positions → Bool
+complete _ [] = true
+complete out (p ∷ ps) = contains out p.id && complete out ps
+
+abbrev pub check : Bodies → Positions → Ids → Ids → Bool
+check _ _ _ [] = true
+check table selected prior (id ∷ rest) =
+    not (contains prior id) && is_some (find selected id)
+        && ready table prior id && check table selected (prior ++ [ id ]) rest
+
+abbrev pub schedule : Bodies → Positions → Ids → Option Ids
+schedule table selected ids =
+    let out = rounds (length ids) table ids [] in
+    cond (complete out selected && check table selected [] out) (some out) none
+
+abbrev pub canonical : TxGraph → LocalChain → Option Ids
+canonical g c =
+    let chosen = select (source g c) in
+    schedule (bodies g.entries) chosen (ordered g c chosen)
+
+-- Move the checking cursor up to an arbitrary child in the returned order.
+suffix : (table : Bodies) (ps : Positions) (prior left right : Ids)
+    → check table ps prior (left ++ right) ≡ true
+    → check table ps (prior ++ left) right ≡ true
+suffix table ps prior [] right ok = grind_qf only (ok, append-nil prior)
+suffix table ps prior (id ∷ rest) right ok =
+    let tail = suffix table ps (prior ++ [ id ]) rest right (grind_qf only ok) in
+    grind_qf only (tail, append_assoc prior [ id ] rest)
+
+input_at : (table : Bodies) (prior : Ids) (before after : List TxIn) (x : TxIn)
+    → parents table prior (before ++ (x ∷ after)) ≡ true
+    → skip x.previous_output ≡ false → is_some (table x.previous_output.txid.bytes) ≡ true
+    → contains prior x.previous_output.txid ≡ true
+input_at _ _ [] _ _ ok normal known = grind_qf only (ok, normal, known)
+input_at table prior (_ ∷ rest) after x ok normal known =
+    input_at table prior rest after x (grind_qf only ok) normal known
+
+pub unique_selected : (g : TxGraph) (c : LocalChain) (left right : Ids) (id : Txid)
+    → canonical g c ≡ some (left ++ (id ∷ right))
+    → (contains left id ≡ false) × (is_some (find (select (source g c)) id) ≡ true)
+      × (ready (bodies g.entries) left id ≡ true)
+unique_selected g c left right id ok =
+    let at_id = suffix (bodies g.entries) (select (source g c)) [] left (id ∷ right)
+        (grind_qf only ok) in
+    grind_qf only at_id
+
+-- Each known, non-null parent occurs strictly before its child, at any
+-- input position, even if several inputs spend different outputs of one parent.
+pub parent_first : (g : TxGraph) (c : LocalChain) (left right : Ids) (id : Txid)
+    (tx : Tx) (before after : List TxIn) (input : TxIn)
+    → canonical g c ≡ some (left ++ (id ∷ right))
+    → bodies g.entries id.bytes ≡ some tx
+    → tx.inputs ≡ before ++ (input ∷ after)
+    → skip input.previous_output ≡ false
+    → is_some (bodies g.entries input.previous_output.txid.bytes) ≡ true
+    → contains left input.previous_output.txid ≡ true
+parent_first g c left right id tx before after input ok body split normal known =
+    let available = (unique_selected g c left right id ok).1.1 in
+    input_at (bodies g.entries) left before after input
+        (grind_qf only (available, body, split)) normal known
+
+covered : (ids : Ids) (before after : Positions) (p : Position)
+    → complete ids (before ++ (p ∷ after)) ≡ true → contains ids p.id ≡ true
+covered _ [] _ _ ok = grind_qf only ok
+covered ids (_ ∷ rest) after p ok = covered ids rest after p (grind_qf only ok)
+
+pub all_selected : (g : TxGraph) (c : LocalChain) (ids : Ids)
+    (before after : Positions) (p : Position)
+    → canonical g c ≡ some ids → select (source g c) ≡ before ++ (p ∷ after)
+    → contains ids p.id ≡ true
+all_selected g c ids before after p ok split =
+    covered ids before after p (grind_qf only (ok, split))

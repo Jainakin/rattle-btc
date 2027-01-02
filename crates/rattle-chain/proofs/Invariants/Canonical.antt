@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Canonical {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Canonical as model
+from Rattle.rattle_chain.specs.Graph use bodies
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub canonical-contains : given.canonical-contains-given
+canonical-contains = record {
+    loop-x = λ now. model.contains now.x-iterator now.id ≡ model.contains now.ids.now now.id;
+}
+
+abbrev pub canonical-parents : given.canonical-parents-given
+canonical-parents = record {
+    loop-input = λ now. let check = model.parents (bodies now.g.now.entries) now.prior.now in
+        check now.input-iterator ≡ check now.inputs.now;
+}
+
+abbrev pub canonical-layer : given.canonical-layer-given
+canonical-layer = record {
+    loop-id = λ now. let table = bodies now.g.now.entries in
+        foldl (model.emit table now.prior.now) now.out now.id-iterator
+            ≡ model.layer table now.prior.now now.ids.now;
+}
+
+abbrev pub canonical-rounds : given.canonical-rounds-given
+canonical-rounds = record {
+    loop-left = λ now. let table = bodies now.g.now.entries in
+        model.rounds now.left table now.ids.now now.prior
+            ≡ model.rounds now.args.count table now.ids.now [];
+    loop-left-measure = λ now. now.left;
+}
+
+abbrev pub canonical-complete : given.canonical-complete-given
+canonical-complete = record {
+    loop-p = λ now. model.complete now.ids.now now.p-iterator ≡ model.complete now.ids.now now.ps.now;
+}
+
+abbrev pub canonical-check : given.canonical-check-given
+canonical-check = record {
+    loop-id = λ now. let valid = model.check (bodies now.g.now.entries) now.ps.now in
+        valid now.prior now.id-iterator ≡ valid [] now.ids.now;
+}

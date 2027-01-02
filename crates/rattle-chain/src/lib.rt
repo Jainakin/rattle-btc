@@ -12,6 +12,11 @@ mod balance;
 mod priority;
 mod active;
 mod utxo;
+mod ties;
+mod canonical;
+mod reorg;
+
+pub use reorg::Reorg;
 
 use observations::{Anchor, Observation};
 use rattle_bitcoin::{Amount, OutPoint, Transaction, Txid};
@@ -236,7 +241,7 @@ pub struct Conflict {
 
 /// Index by internal txid bytes and by the full 36-byte outpoint.
 /// Keep every candidate, including spends of unknown parents.
-#[derive(Drop)]
+#[derive(Clone, Drop)]
 pub struct TxGraph {
     entries: BTreeMap<Vec<u8>, Transaction>,
     spends: BTreeMap<Vec<u8>, Vec<Txid>>,
@@ -284,6 +289,8 @@ pub struct Balance {
 #[derive(Clone, Copy)]
 pub(crate) struct Position {
     pub(crate) id: Txid,
+    // The transaction whose evidence selected this package of ancestors.
+    pub(crate) root: Txid,
     pub(crate) height: Option<u32>,
 }
 
@@ -298,3 +305,5 @@ pub struct OutputSet {
 
 #[cfg(test)]
 mod utxo_tests;
+#[cfg(test)]
+mod reorg_tests;

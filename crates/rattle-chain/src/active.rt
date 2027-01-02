@@ -39,42 +39,42 @@ fn rival(fixed: &[Position], pending: &[Position], own: Txid, ids: &[Txid]) -> b
 }
 
 fn parent(
-    g: &TxGraph, c: &LocalChain, fixed: &[Position], height: Option<u32>,
+    g: &TxGraph, c: &LocalChain, fixed: &[Position], root: Position,
     mut pending: Vec<Position>, id: Txid,
 ) -> Vec<Position>
-    ensures { result ≡ model.parent (model.source g.now c.now) fixed.now height pending id }
+    ensures { result ≡ model.parent (model.source g.now c.now) fixed.now root pending id }
 {
     if has(fixed, pending.as_slice(), id) || g.get_tx(id).is_none() { return pending; }
     let direct = priority::confirmed(g, c, id);
-    let inherited = if direct.is_some() { direct } else { height };
-    pending.push(Position { id, height: inherited });
+    let inherited = if direct.is_some() { direct } else { root.height };
+    pending.push(Position { id, root: root.id, height: inherited });
     pending
 }
 
 fn extend(
-    g: &TxGraph, c: &LocalChain, fixed: &[Position], height: Option<u32>, own: Txid,
+    g: &TxGraph, c: &LocalChain, fixed: &[Position], root: Position, own: Txid,
     mut pending: Vec<Position>, inputs: &[TxIn],
 ) -> Option<Vec<Position>>
-    ensures { result ≡ model.extend (model.source g.now c.now) fixed.now height own pending inputs.now }
+    ensures { result ≡ model.extend (model.source g.now c.now) fixed.now root own pending inputs.now }
 {
     for input in inputs {
         let point = input.previous_output;
         if point.is_null() { continue; }
         if rival(fixed, pending.as_slice(), own, g.outspends(point)) { return None; }
-        pending = parent(g, c, fixed, height, pending, point.txid());
+        pending = parent(g, c, fixed, root, pending, point.txid());
     }
     Some(pending)
 }
 
 fn visit(
-    g: &TxGraph, c: &LocalChain, fixed: &[Position], height: Option<u32>,
+    g: &TxGraph, c: &LocalChain, fixed: &[Position], root: Position,
     pending: Vec<Position>, i: usize,
 ) -> Option<Vec<Position>>
-    ensures { result ≡ model.visit (model.source g.now c.now) fixed.now height pending i }
+    ensures { result ≡ model.visit (model.source g.now c.now) fixed.now root pending i }
 {
     let p = *pending.as_slice().get(i)?;
     let tx = g.get_tx(p.id)?;
-    extend(g, c, fixed, height, p.id, pending, tx.inputs.as_slice())
+    extend(g, c, fixed, root, p.id, pending, tx.inputs.as_slice())
 }
 
 // Each body is enqueued at most once. The entry count bounds even
@@ -82,14 +82,14 @@ fn visit(
 fn scan(
     count: usize, g: &TxGraph, c: &LocalChain, fixed: &[Position], root: Position,
 ) -> Option<Vec<Position>>
-    ensures { result ≡ model.scan count (model.source g.now c.now) fixed.now root.height 0 [ root ] }
+    ensures { result ≡ model.scan count (model.source g.now c.now) fixed.now root 0 [ root ] }
 {
     let mut left = count;
     let mut pending = Vec::from([root]);
     let mut i: usize = 0;
     while left > 0 {
         if i >= pending.len() { return Some(pending); }
-        let next = visit(g, c, fixed, root.height, pending, i)?;
+        let next = visit(g, c, fixed, root, pending, i)?;
         pending = next;
         i += 1;
         left -= 1;

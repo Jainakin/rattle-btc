@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 ghost { use Rattle.rattle_bitcoin.specs.Compact as wire };
 ghost { use Rattle.rattle_chain.specs.Variants as model };
 
-fn duplicate<T: Clone + ExactClone>(item: &T) -> T
+pub(crate) fn duplicate<T: Clone + ExactClone>(item: &T) -> T
     ensures { result ≡ item.now }
 {
     item.clone()

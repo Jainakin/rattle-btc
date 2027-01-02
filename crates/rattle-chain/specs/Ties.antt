@@ -1,0 +1,86 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, Less, Ordering, and_then, nat_cmp
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid
+from Rattle.rattle_chain.specs.Active use Positions
+from Rattle.rattle_chain.specs.Observations use anchors, id_order, insert, keep, seen
+from Rattle.rattle_chain.specs.Priority use first_confirmation
+from Rattle.rattle_chain.types use
+    CheckPoint, LocalChain, Position, Seen, TxGraph, observations-Anchor as Anchor,
+    observations-Observation as Observation, ties-Key as Key, ties-Rank as Rank
+from std.List use List, [], foldl, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+-- An absent timestamp or transitive descendant follows every present value.
+abbrev pub none_last : {A : Type 0} → (A → A → Ordering) → Option A → Option A → Ordering
+none_last _ none none = Equal
+none_last _ none (some _) = Greater
+none_last _ (some _) none = Less
+none_last cmp (some x) (some y) = cmp x y
+
+abbrev pub time_order : Option ℕ → Option ℕ → Ordering
+time_order = none_last nat_cmp
+
+abbrev pub descendant_order : Option Txid → Option Txid → Ordering
+descendant_order = none_last id_order
+
+-- At a given active height there is only one block hash.
+abbrev pub key_order : Key → Key → Ordering
+key_order (Key.Confirmed a x) (Key.Confirmed b y) =
+    and_then (nat_cmp a.block.height b.block.height)
+        (and_then (nat_cmp a.time b.time) (descendant_order x y))
+key_order (Key.Confirmed _ _) (Key.Pending _ _) = Less
+key_order (Key.Pending _ _) (Key.Confirmed _ _) = Greater
+key_order (Key.Pending f x) (Key.Pending g y) =
+    and_then (time_order f g) (time_order x y)
+
+abbrev pub compare : Rank → Rank → Ordering
+compare x y = and_then (key_order x.key y.key) (id_order x.id y.id)
+
+abbrev pub first : Option Seen → Option ℕ
+first none = none
+first (some t) = some t.first
+
+abbrev pub last : Option Seen → Option ℕ
+last none = none
+last (some t) = some t.last
+
+pub record Evidence : Type 0 where
+    pub blocks : List Anchor
+    pub times : List Observation
+    pub points : List CheckPoint
+
+abbrev pub evidence : TxGraph → LocalChain → Evidence
+evidence g c = record { blocks = g.anchors; times = g.times; points = c.points }
+
+-- A direct confirmation overrides inherited evidence. Pending ancestors
+-- retain their own first observation and inherit only the last one.
+abbrev pub key : Evidence → Position → Key
+key e p = elim (first_confirmation e.points (anchors e.blocks p.id)) [
+  | some a ↦ Key.Confirmed a none
+  | none ↦ elim (first_confirmation e.points (anchors e.blocks p.root)) [
+      | some a ↦ Key.Confirmed a (some p.root)
+      | none ↦ Key.Pending (first (seen p.id e.times)) (last (seen p.root e.times))
+    ]
+]
+
+abbrev pub insert_rank : Rank → List Rank → List Rank
+insert_rank = insert compare keep
+
+abbrev pub add : Evidence → List Rank → Position → List Rank
+add e xs p = insert_rank (record { id = p.id; key = key e p }) xs
+
+abbrev pub ranked : Evidence → Positions → List Rank
+ranked e ps = foldl (add e) [] ps
+
+abbrev pub append : List Txid → Rank → List Txid
+append xs r = xs ++ [ r.id ]
+
+abbrev pub ordered : TxGraph → LocalChain → Positions → List Txid
+ordered g c ps = foldl append [] (ranked (evidence g c) ps)
+
+pub same_order : (x y : TxGraph) (c d : LocalChain) (ps : Positions)
+    → x.anchors ≡ y.anchors → x.times ≡ y.times → c.points ≡ d.points
+    → ordered x c ps ≡ ordered y d ps
+same_order x y c d ps blocks times points = λ i.
+    foldl append [] (ranked (record { blocks = blocks i; times = times i; points = points i }) ps)

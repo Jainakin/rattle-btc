@@ -47,47 +47,47 @@ rival _ _ _ [] = false
 rival fixed pending own (id ∷ rest) =
     (not (graph.same_id own id) && has fixed pending id) || rival fixed pending own rest
 
-abbrev pub inherited : Source → Option ℕ → Txid → Position
-inherited s height id = record { id = id; height = elim (s.direct id) [
-    | none ↦ height
+abbrev pub inherited : Source → Position → Txid → Position
+inherited s root id = record { id = id; root = root.id; height = elim (s.direct id) [
+    | none ↦ root.height
     | some h ↦ some h
 ] }
 
-abbrev pub parent : Source → Positions → Option ℕ → Positions → Txid → Positions
-parent s fixed height pending id =
+abbrev pub parent : Source → Positions → Position → Positions → Txid → Positions
+parent s fixed root pending id =
     cond (has fixed pending id || not (is_some (s.bodies id.bytes))) pending
-        (pending ++ [ inherited s height id ])
+        (pending ++ [ inherited s root id ])
 
-abbrev pub extend : Source → Positions → Option ℕ → Txid → Positions → List TxIn → Option Positions
+abbrev pub extend : Source → Positions → Position → Txid → Positions → List TxIn → Option Positions
 extend _ _ _ _ pending [] = some pending
-extend s fixed height own pending (input ∷ rest) =
+extend s fixed root own pending (input ∷ rest) =
     let point = input.previous_output in
-    cond (graph.skip point) (extend s fixed height own pending rest)
+    cond (graph.skip point) (extend s fixed root own pending rest)
       (cond (rival fixed pending own (s.spends (encode point))) none
-        (extend s fixed height own (parent s fixed height pending point.txid) rest))
+        (extend s fixed root own (parent s fixed root pending point.txid) rest))
 
 -- Each known body is queued at most once. Process the frontier until
 -- it is empty, with a hard upper bound of one visit per stored body.
-abbrev pub visit : Source → Positions → Option ℕ → Positions → ℕ → Option Positions
-visit s fixed height pending i = elim (get_elem? pending i) [
+abbrev pub visit : Source → Positions → Position → Positions → ℕ → Option Positions
+visit s fixed root pending i = elim (get_elem? pending i) [
   | none ↦ none
   | some p ↦ elim (s.bodies p.id.bytes) [
       | none ↦ none
-      | some tx ↦ extend s fixed height p.id pending tx.inputs
+      | some tx ↦ extend s fixed root p.id pending tx.inputs
     ]
 ]
 
-unfoldable pub scan : ℕ → Source → Positions → Option ℕ → ℕ → Positions → Option Positions
+unfoldable pub scan : ℕ → Source → Positions → Position → ℕ → Positions → Option Positions
 scan zero _ _ _ i pending = cond (ltb i (length pending)) none (some pending)
-scan (suc n) s fixed height i pending = cond (ltb i (length pending))
-    (elim (visit s fixed height pending i) [
+scan (suc n) s fixed root i pending = cond (ltb i (length pending))
+    (elim (visit s fixed root pending i) [
       | none ↦ none
-      | some next ↦ scan n s fixed height (i + 1) next
+      | some next ↦ scan n s fixed root (i + 1) next
     ]) (some pending)
 
 abbrev pub accept : Source → Positions → Position → Positions
 accept s fixed root = cond (is_some (find fixed root.id)) fixed
-    (elim (scan s.count s fixed root.height 0 [ root ]) [
+    (elim (scan s.count s fixed root 0 [ root ]) [
       | none ↦ fixed
       | some pending ↦ fixed ++ pending
     ])

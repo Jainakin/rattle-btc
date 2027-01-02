@@ -19,13 +19,16 @@ graph-same_body-returns it = grind_qf (same_bytes it.args.left.now it.args.right
 pub graph-write_body-returns : needs.graph-write_body-returns-goal
 graph-write_body-returns it =
     let changed = it.insert.ensures.value.1 in
-    λ i q.
+    let count = model.inserted_size it.args.map.old it.args.key it.args.tx in
+    let reads : model.bodies it.args.map.new
+        ≡ model.replace (model.bodies it.args.map.old) it.args.key it.args.tx = λ i q.
       let found = lookup-inserted text_total it.args.key it.args.tx q it.args.map.old
           (changed.0).0.ascends in
       let answer : model.bodies it.args.map.new q
           ≡ model.replace (model.bodies it.args.map.old) it.args.key it.args.tx q =
             grind_qf (changed.1, found) in
-      answer i
+      answer i in
+    (reads, grind_qf (changed.1, count))
 
 pub graph-publish-returns : needs.graph-publish-returns-goal
 graph-publish-returns it =

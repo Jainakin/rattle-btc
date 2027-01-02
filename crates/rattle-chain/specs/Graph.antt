@@ -1,5 +1,6 @@
 from Prim.Native.Nat use ℕ, ◌+◌
 from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Lemmas.Traits.Cmp use by_ordering
 from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp, text_cmp, text_eq
 from Rattle.rattle_bitcoin.specs.Hash use sha256d
 from Rattle.rattle_bitcoin.specs.Outpoint use all_zero, encode
@@ -8,9 +9,9 @@ from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid, outpoint-OutPoint
 from Rattle.rattle_chain.specs.Observations use insert_id, ids_commute, ids_replay
 use Rattle.rattle_chain.specs.Variants as witness
 from Rattle.rattle_chain.types use Conflict
-from Rattle.std.specs.Collections.BTree use BTreeMap, lookup
+from Rattle.std.specs.Collections.BTree use BTreeMap, altered, lookup
 from native.Bool use eqb
-from native.List use get_elem?
+from native.List use get_elem?, length
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], foldl, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -27,6 +28,20 @@ Bodies = Bytes → Option Tx
 
 abbrev pub bodies : BTreeMap Bytes Tx → Bodies
 bodies entries key = lookup (text_cmp key) entries
+
+abbrev pub growth : Option Tx → ℕ
+growth none = 1
+growth (some _) = 0
+
+-- Both operations stop at the same key. Only a missing key adds an
+-- entry to the traversal bound, even when a stored witness changes.
+pub inserted_size : (entries : BTreeMap Bytes Tx) (key : Bytes) (tx : Tx)
+    → length (altered (text_cmp key) (some (key, tx)) (some tx) entries)
+        ≡ length entries + growth (bodies entries key)
+inserted_size [] _ _ = refl
+inserted_size (first ∷ rest) key tx =
+    by_ordering (text_cmp key first.0) (λ e. grind only e) (λ e. grind only e)
+        λ e. grind only (e, inserted_size rest key tx)
 
 abbrev pub replace : Bodies → Bytes → Tx → Bodies
 replace table key tx q = cond (text_eq q key) (some tx) (table q)

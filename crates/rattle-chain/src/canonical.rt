@@ -1,0 +1,104 @@
+//! Order the active graph by dependency depth. A level sees only
+//! the prefix committed by previous levels.
+use crate::{LocalChain, Position, TxGraph, active, graph::same_id, ties};
+use rattle_bitcoin::{TxIn, Txid};
+
+ghost { use Rattle.rattle_chain.specs.Canonical as model };
+ghost { from Rattle.rattle_chain.specs.Graph use bodies };
+
+fn contains(ids: &[Txid], id: Txid) -> bool
+    ensures { result ≡ model.contains ids.now id }
+{
+    for x in ids {
+        if same_id(*x, id) { return true; }
+    }
+    false
+}
+
+fn parents(g: &TxGraph, prior: &[Txid], inputs: &[TxIn]) -> bool
+    ensures { result ≡ model.parents (bodies g.now.entries) prior.now inputs.now }
+{
+    for input in inputs {
+        let point = input.previous_output;
+        if !point.is_null() && g.get_tx(point.txid()).is_some() && contains(prior, point.txid()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn ready(g: &TxGraph, prior: &[Txid], id: Txid) -> bool
+    ensures { result ≡ model.ready (bodies g.now.entries) prior.now id }
+{
+    let Some(tx) = g.get_tx(id) else { return false; };
+    parents(g, prior, tx.inputs.as_slice())
+}
+
+fn layer(g: &TxGraph, prior: &[Txid], ids: &[Txid]) -> Vec<Txid>
+    ensures { result ≡ model.layer (bodies g.now.entries) prior.now ids.now }
+{
+    let mut out = Vec::new();
+    for id in ids {
+        if !contains(prior, *id) && ready(g, prior, *id) { out.push(*id); }
+    }
+    out
+}
+
+fn rounds(count: usize, g: &TxGraph, ids: &[Txid]) -> Vec<Txid>
+    ensures { result ≡ model.rounds count (bodies g.now.entries) ids.now [] }
+{
+    let mut prior = Vec::new();
+    let mut left = count;
+    while left > 0 {
+        let next = layer(g, prior.as_slice(), ids);
+        if next.is_empty() {
+            left = 0;
+        } else {
+            prior.extend_from_slice(next.as_slice());
+            left -= 1;
+        }
+    }
+    prior
+}
+
+fn complete(ids: &[Txid], ps: &[Position]) -> bool
+    ensures { result ≡ model.complete ids.now ps.now }
+{
+    for p in ps {
+        if !contains(ids, p.id) { return false; }
+    }
+    true
+}
+
+// Check the emitted prefix against the original selection. Never
+// expose a partial, repeated or out-of-order sequence.
+fn check(g: &TxGraph, ps: &[Position], ids: &[Txid]) -> bool
+    ensures { result ≡ model.check (bodies g.now.entries) ps.now [] ids.now }
+{
+    let mut prior = Vec::new();
+    for id in ids {
+        if contains(prior.as_slice(), *id) || active::find(ps, *id).is_none()
+            || !ready(g, prior.as_slice(), *id)
+        {
+            return false;
+        }
+        prior.push(*id);
+    }
+    true
+}
+
+impl TxGraph {
+    /// Return selected transactions in parent-first levels. A missing
+    /// parent body is external. Reject an unresolved local dependency.
+    pub fn canonical(&self, chain: &LocalChain) -> Option<Vec<Txid>>
+        ensures { result ≡ model.canonical self.now chain.now }
+    {
+        let ps = active::select(self, chain);
+        let ids = ties::ordered(self, chain, ps.as_slice());
+        let out = rounds(ids.len(), self, ids.as_slice());
+        if !complete(out.as_slice(), ps.as_slice()) || !check(self, ps.as_slice(), out.as_slice()) {
+            return None;
+        }
+        Some(out)
+    }
+}

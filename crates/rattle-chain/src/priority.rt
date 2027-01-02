@@ -22,13 +22,19 @@ fn active(chain: &LocalChain, a: Confirmation) -> bool
     same_hash(p.block.hash, a.block.hash)
 }
 
+pub(crate) fn first_confirmation(chain: &LocalChain, anchors: &[Confirmation]) -> Option<Confirmation>
+    ensures { result ≡ model.first_confirmation chain.now.points anchors.now }
+{
+    for a in anchors {
+        if active(chain, *a) { return Some(*a); }
+    }
+    None
+}
+
 fn first_active(chain: &LocalChain, anchors: &[Confirmation]) -> Option<u32>
     ensures { result ≡ model.first_active chain.now.points anchors.now }
 {
-    for a in anchors {
-        if active(chain, *a) { return Some(a.block.height); }
-    }
-    None
+    Some(first_confirmation(chain, anchors)?.block.height)
 }
 
 pub(crate) fn confirmed(graph: &TxGraph, chain: &LocalChain, id: Txid) -> Option<u32>
@@ -59,7 +65,7 @@ fn classify(
 ) -> Option<Seed>
     ensures { result ≡ model.classify id reward height top sighting }
 {
-    let position = Position { id, height };
+    let position = Position { id, root: id, height };
     if height.is_some() {
         return Some(Seed { position, tier: ACTIVE, score: top? as u64 });
     }
@@ -134,11 +140,11 @@ mod tests {
         AbsoluteLockTime, Amount, BlockHash, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version,
     };
 
-    fn body(vout: u32) -> Transaction {
+    fn spend(previous_output: OutPoint) -> Transaction {
         Transaction {
             version: Version::from_consensus(2),
             inputs: Vec::from([TxIn {
-                previous_output: OutPoint::new(Txid::from_internal([0; 32]), vout),
+                previous_output,
                 script_sig: Vec::new(),
                 sequence: Sequence::from_consensus(u32::MAX),
                 witness: Vec::new(),
@@ -149,6 +155,10 @@ mod tests {
             }]),
             lock_time: AbsoluteLockTime::from_consensus(0),
         }
+    }
+
+    fn body(vout: u32) -> Transaction {
+        spend(OutPoint::new(Txid::from_internal([0; 32]), vout))
     }
 
     fn block(height: u32, tag: u8) -> BlockId {
@@ -214,6 +224,55 @@ mod tests {
         if updated.len() != 5 || updated[0].id != reward || updated[0].height != Some(0) {
             return 8;
         }
+        0
+    }
+
+    #[test]
+    fn equal_anchors_order_by_confirming_descendant_before_direct() -> u8 {
+        let tip = block(0, 1);
+        let chain = LocalChain::from_genesis_hash(tip.hash);
+        let mut g = TxGraph::new();
+        let Some(a) = g.insert_tx(body(0)) else { return 1; };
+        let Some(b) = g.insert_tx(body(1)) else { return 2; };
+        let Some(direct) = g.insert_tx(body(2)) else { return 3; };
+        let Some(x) = g.insert_tx(spend(OutPoint::new(a, 0))) else { return 4; };
+        let Some(y) = g.insert_tx(spend(OutPoint::new(b, 0))) else { return 5; };
+        let anchor = Confirmation { block: tip, time: 5 };
+        g.insert_anchor(y, anchor);
+        g.insert_anchor(x, anchor);
+        g.insert_anchor(direct, anchor);
+        // x (04...) precedes y (7c...) even though b (89...) precedes a (cc...).
+        let Some(ids) = g.canonical(&chain) else { return 6; };
+        if ids.as_slice() != &[a, b, direct, x, y] { return 7; }
+        // The stale anchor lets x select a first. Its own anchor still decides a's position.
+        g.insert_anchor(x, Confirmation { block: block(1, 2), time: 1 });
+        g.insert_anchor(a, Confirmation { block: tip, time: 6 });
+        let Some(next) = g.canonical(&chain) else { return 8; };
+        if next.as_slice() != &[b, direct, a, x, y] { return 9; }
+        0
+    }
+
+    #[test]
+    fn pending_uses_own_first_sighting_and_selecting_grandchilds_last() -> u8 {
+        let chain = LocalChain::from_genesis_hash(block(0, 1).hash);
+        let mut g = TxGraph::new();
+        let Some(a) = g.insert_tx(body(1)) else { return 1; };
+        let Some(b) = g.insert_tx(body(0)) else { return 2; };
+        let Some(tied) = g.insert_tx(body(5)) else { return 3; };
+        let Some(later) = g.insert_tx(body(2)) else { return 4; };
+        let Some(stale) = g.insert_tx(body(3)) else { return 5; };
+        let Some(child) = g.insert_tx(spend(OutPoint::new(a, 0))) else { return 6; };
+        let Some(root) = g.insert_tx(spend(OutPoint::new(child, 0))) else { return 7; };
+        g.insert_seen_at(a, 0);
+        g.insert_seen_at(b, 0);
+        g.insert_seen_at(b, 2);
+        g.insert_seen_at(tied, 0);
+        g.insert_seen_at(tied, u64::MAX);
+        g.insert_seen_at(later, 1);
+        g.insert_seen_at(root, u64::MAX);
+        g.insert_anchor(stale, Confirmation { block: block(0, 2), time: 0 });
+        let Some(ids) = g.canonical(&chain) else { return 8; };
+        if ids.as_slice() != &[b, a, tied, later, stale, child, root] { return 9; }
         0
     }
 }
