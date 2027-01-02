@@ -71,6 +71,37 @@ transactions within the M1 serialization bounds. It compares queries
 after every update in both directions. It does not infer spend validity
 or select an active branch.
 
+## Watched outputs
+
+M5.T03 reuses the same pins. Use complete transaction bodies and
+BDK's default [canonical selection][select]. Process transactions
+with active anchors first, then mempool sightings, then ordinary
+transactions with only stale anchors. Within a group, prefer the
+highest recorded anchor height or latest sighting. Break ties by
+descending internal txid bytes. A stale anchor can affect that
+order without establishing confirmation.
+
+Stage the candidate and its known ancestors together. Discard the
+group if it conflicts with an earlier winner or with itself. A
+confirmed descendant supplies a height bound when its ancestor lacks
+a [direct confirmation][position]. The bound can delay maturity.
+Coinbases require confirmation. The caller supplies validated
+transactions and consistent observations. The graph has no eviction
+events, assumed transactions or partial output records.
+
+Compare [all outputs][tracked], unspents and the [four balances][balances]
+at each snapshot. BDK checks [maturity][maturity] for the next block.
+The [Rust tests](../differential/tests/utxo.rs) supply one trust bit per
+outpoint. Duplicate keys and aggregate amounts above MAX_MONEY are
+Rattle input errors. The [Core test](../tests/regtest/utxo.py) checks
+spendability at 99 and 100 confirmations and queries the UTXO set
+with mempool spends included. The wallet decides which change to trust.
+
+[select]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/canonical_iter.rs#L90-L264
+[position]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L1018-L1088
+[tracked]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L1153-L1210
+[balances]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L1325-L1382
+[maturity]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/chain_data.rs#L195-L219
 [tx]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L667-L765
 [wit]: https://github.com/rust-bitcoin/rust-bitcoin/blob/ae0d8bba6687e12e4f31930ed11fcac643ccbb7c/bitcoin/src/blockdata/witness.rs#L62-L79
 [state]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L962-L978

@@ -148,7 +148,9 @@ sorted_put x (y ∷ ys) ok =
     by_ordering (compare x y)
         (λ lt. grind_qf only (lt, ok))
         (λ eq. grind_qf only (eq, ok, replace_head x y ys eq prev))
-        (λ gt. grind_qf only (gt, rest, ahead y x ys (flipped total gt) prev))
+        (λ gt.
+            let less : compare y x ≡ Less = flipped total {x = x} {y = y} {r = Greater} gt in
+            grind_qf only (gt, rest, ahead y x ys less prev))
 
 sorted_add : (xs : List Seed) (item : Option Seed) → strict xs ≡ true → strict (add xs item) ≡ true
 sorted_add _ none ok = ok
