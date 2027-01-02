@@ -1,1 +1,207 @@
 #![total]
+
+//! An immutable local index of a caller-selected chain. Hash-only
+//! checkpoints attest to ancestry across gaps. The caller checks work,
+//! difficulty and network rules before supplying those checkpoints.
+
+mod merge;
+
+use rattle_bitcoin::{BlockHash, BlockHeader};
+
+ghost { use Rattle.rattle_chain.specs.Chain as model };
+ghost { use Rattle.rattle_chain.specs.Update as edit };
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct BlockId {
+    pub height: u32,
+    pub hash: BlockHash,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct CheckPoint {
+    pub block: BlockId,
+    pub header: Option<BlockHeader>,
+}
+
+#[derive(Drop)]
+pub struct LocalChain {
+    genesis: BlockHash,
+    points: Vec<CheckPoint>,
+}
+
+fn same_hash(a: BlockHash, b: BlockHash) -> bool
+    ensures { result ≡ model.same_hash a b }
+{
+    a.to_internal() != b.to_internal()
+}
+
+fn bare(block: BlockId) -> CheckPoint
+    ensures { result ≡ model.bare block }
+{
+    CheckPoint { block, header: None }
+}
+
+fn lookup(points: &[CheckPoint], height: u32) -> Option<CheckPoint>
+    ensures { result ≡ model.lookup points.now height }
+{
+    for point in points {
+        if point.block.height == height { return Some(*point); }
+    }
+    None
+}
+
+fn plain(ids: &[BlockId]) -> Vec<CheckPoint>
+    ensures { result ≡ model.plain ids.now }
+{
+    let mut out = Vec::new();
+    for id in ids {
+        out.push(bare(*id));
+    }
+    out
+}
+
+fn ordered(points: &[CheckPoint]) -> bool
+    ensures { result ≡ model.ordered None points.now }
+{
+    let mut prev: Option<BlockId> = None;
+    for point in points {
+        if let Some(parent) = prev {
+            if parent.height >= point.block.height { return false; }
+        }
+        prev = Some(point.block);
+    }
+    true
+}
+
+fn linked(prev: Option<BlockId>, p: CheckPoint) -> bool
+    ensures { result ≡ model.linked prev p }
+{
+    let Some(h) = p.header else { return true; };
+    if !same_hash(h.block_hash(), p.block.hash) { return false; }
+    let Some(parent) = prev else {
+        return same_hash(h.previous_block_hash, BlockHash::from_internal([0; 32]));
+    };
+    p.block.height > 0 && parent.height == p.block.height - 1
+        && same_hash(h.previous_block_hash, parent.hash)
+}
+
+fn follows(anchor: BlockHash, prev: Option<BlockId>, p: CheckPoint) -> bool
+    ensures { result ≡ model.follows anchor prev p }
+{
+    if let Some(parent) = prev {
+        if parent.height >= p.block.height { return false; }
+    } else if p.block.height != 0 || !same_hash(p.block.hash, anchor) {
+        return false;
+    }
+    linked(prev, p)
+}
+
+fn walk(anchor: BlockHash, points: &[CheckPoint]) -> bool
+    ensures { result ≡ model.walk anchor None points.now }
+{
+    let mut prev = None;
+    for point in points {
+        if !follows(anchor, prev, *point) { return false; }
+        prev = Some(point.block);
+    }
+    true
+}
+
+fn block(height: u32, h: BlockHeader) -> CheckPoint
+    ensures { result ≡ edit.block height h }
+{
+    CheckPoint {
+        block: BlockId { height, hash: h.block_hash() },
+        header: Some(h),
+    }
+}
+
+fn parent(height: u32, h: BlockHeader) -> BlockId
+    requires { 0 < height }
+    ensures { result ≡ edit.parent height h }
+{
+    BlockId { height: height - 1, hash: h.previous_block_hash }
+}
+
+fn agrees(a: BlockId, b: BlockId) -> bool
+    ensures { result ≡ edit.agrees a b }
+{
+    a.height == b.height && same_hash(a.hash, b.hash)
+}
+
+impl LocalChain {
+    pub fn from_genesis_hash(genesis: BlockHash) -> Self
+        ensures { result ≡ model.start genesis }
+    {
+        Self { genesis, points: Vec::from([bare(BlockId { height: 0, hash: genesis })]) }
+    }
+
+    pub fn tip(&self) -> BlockId
+        ensures { result ≡ model.tip self.now }
+    {
+        match self.points.as_slice().last() {
+            Some(p) => p.block,
+            None => BlockId { height: 0, hash: self.genesis },
+        }
+    }
+
+    /// A missing height is unknown, even below the tip.
+    pub fn get(&self, height: u32) -> Option<CheckPoint>
+        ensures { result ≡ model.lookup self.now.points height }
+    {
+        lookup(self.points.as_slice(), height)
+    }
+
+    pub fn checkpoints(&self) -> &[CheckPoint]
+        ensures { result.now ≡ self.now.points }
+    {
+        self.points.as_slice()
+    }
+
+    fn apply(&self, update: &[CheckPoint]) -> Option<Self>
+        ensures exact { result ≡ edit.apply self.now update.now }
+        ensures consistent { edit.Accepted self.now result }
+    {
+        if update.is_empty() || !ordered(update) { return None; }
+        let points = merge::merge(self.points.as_slice(), update)?;
+        if points.is_empty() || !walk(self.genesis, points.as_slice()) { return None; }
+        Some(Self { genesis: self.genesis, points })
+    }
+
+    /// Require a shared checkpoint. If both tips extend beyond the last
+    /// match, the update must resolve the very next local checkpoint.
+    pub fn apply_update(&self, ids: &[BlockId]) -> Option<Self>
+        ensures exact { result ≡ edit.apply self.now (model.plain ids.now) }
+        ensures consistent { edit.Accepted self.now result }
+    {
+        self.apply(plain(ids).as_slice())
+    }
+
+    /// Supply the header and, above height zero, its immediate parent ID.
+    pub fn apply_header(&self, height: u32, h: BlockHeader) -> Option<Self>
+        ensures exact { result ≡ edit.apply self.now (edit.direct height h) }
+        ensures consistent { edit.Accepted self.now result }
+    {
+        let current = block(height, h);
+        if height == 0 { return self.apply(&[current]); }
+        self.apply(&[bare(parent(height, h)), current])
+    }
+
+    /// Add an earlier checkpoint to bridge a gap. Equal-height anchors
+    /// must agree with the header or its parent.
+    pub fn apply_header_connected_to(&self, height: u32, h: BlockHeader, anchor: BlockId) -> Option<Self>
+        ensures exact { result ≡ edit.connect self.now height h anchor }
+        ensures consistent { edit.Accepted self.now result }
+    {
+        let current = block(height, h);
+        if agrees(anchor, current.block) { return self.apply_header(height, h); }
+        if height == 0 { return None; }
+        let prev = parent(height, h);
+        if agrees(anchor, prev) { return self.apply_header(height, h); }
+        if anchor.height >= prev.height { return None; }
+        self.apply(&[bare(anchor), bare(prev), current])
+    }
+}
+
+#[cfg(test)]
+mod tests;

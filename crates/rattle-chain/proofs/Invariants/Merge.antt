@@ -1,0 +1,13 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Merge {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+from Rattle.rattle_chain.specs.Merge use sweep
+from std.Path use ◌≡◌
+
+abbrev pub merge-sweep : given.merge-sweep-given
+merge-sweep = record {
+    loop-left = λ now. sweep now.left now.old.now now.update.now now.scan
+        ≡ sweep now.args.count now.args.old.now now.args.update.now now.args.initial;
+    loop-left-measure = λ now. now.left;
+}

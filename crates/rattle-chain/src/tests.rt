@@ -1,0 +1,47 @@
+use super::{BlockId, LocalChain};
+use rattle_bitcoin::{BlockHash, BlockHeader};
+
+fn id(height: u32, tag: u8) -> BlockId {
+    BlockId { height, hash: BlockHash::from_internal([tag; 32]) }
+}
+
+#[test]
+fn sparse_updates_need_an_unambiguous_connection() -> u8 {
+    let zero = id(0, 1);
+    let start = LocalChain::from_genesis_hash(zero.hash);
+    if start.tip() != zero || start.get(1).is_some() { return 1; }
+    let Some(local) = start.apply_update(&[zero, id(2, 2), id(5, 5)]) else { return 2; };
+    if local.apply_update(&[zero, id(3, 3)]).is_some()
+        || local.apply_update(&[id(6, 6)]).is_some()
+        || local.apply_update(&[id(0, 9), id(2, 2)]).is_some()
+        || local.apply_update(&[zero, zero]).is_some()
+        || local.apply_update(&[id(5, 5), zero]).is_some()
+        || local.apply_update(&[]).is_some()
+    {
+        return 3;
+    }
+    let Some(fork) = local.apply_update(&[zero, id(2, 8)]) else { return 4; };
+    if fork.tip() != id(2, 8) || fork.get(5).is_some() || local.tip() != id(5, 5) {
+        return 5;
+    }
+    0
+}
+
+#[test]
+fn a_retained_header_commits_to_its_parent() -> u8 {
+    let zero = id(0, 1);
+    let start = LocalChain::from_genesis_hash(zero.hash);
+    let header = BlockHeader {
+        version: 1, previous_block_hash: id(1, 2).hash, merkle_root: [0; 32],
+        time: 1, bits: 0, nonce: 0,
+    };
+    if start.apply_header(2, header).is_some() { return 1; }
+    let Some(chain) = start.apply_header_connected_to(2, header, zero) else { return 2; };
+    let tip = chain.tip();
+    if tip.height != 2 || tip.hash != header.block_hash() { return 3; }
+    if chain.apply_update(&[id(1, 3), tip]).is_some() { return 4; }
+    let Some(replay) = chain.apply_update(&[tip]) else { return 5; };
+    let Some(point) = replay.get(2) else { return 6; };
+    if point.header != Some(header) || replay.checkpoints().len() != 3 { return 7; }
+    0
+}

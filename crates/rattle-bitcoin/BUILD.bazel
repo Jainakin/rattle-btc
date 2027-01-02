@@ -11,6 +11,7 @@ rattle_library(
         "//differential:__pkg__",
         "//differential/address:__pkg__",
         "//differential/blocks:__pkg__",
+        "//differential/chain:__pkg__",
         "//differential/coinselect:__pkg__",
         "//differential/codecs:__pkg__",
         "//differential/curve:__pkg__",

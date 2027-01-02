@@ -1,0 +1,87 @@
+//! C, genesis hash, then a sequence of ID updates or header connections.
+//! Each reply records acceptance and the entire chain in ascending order.
+use std::io::{self, Read};
+use rattle_bitcoin::{BlockHash, BlockHeader};
+use rattle_chain::{BlockId, LocalChain};
+
+fn read_id(input: &[u8]) -> Option<(BlockId, &[u8])> {
+    let (height, rest) = input.split_first_chunk::<4>()?;
+    let (hash, rest) = rest.split_first_chunk::<32>()?;
+    Some((BlockId {
+        height: u32::from_le_bytes(*height),
+        hash: BlockHash::from_internal(*hash),
+    }, rest))
+}
+
+fn check(input: &[u8]) -> Option<Vec<u8>> {
+    let (tag, rest) = input.split_first()?;
+    if *tag != b'C' { return None; }
+    let (genesis, mut rest) = rest.split_first_chunk::<32>()?;
+    let mut chain = LocalChain::from_genesis_hash(BlockHash::from_internal(*genesis));
+    let mut out = Vec::new();
+    for _ in input {
+        if rest.is_empty() { break; }
+        let (op, tail) = rest.split_first()?;
+        let (number, tail) = tail.split_first_chunk::<4>()?;
+        let n = u32::from_le_bytes(*number);
+        let next = match *op {
+            0 => {
+                if n as usize > tail.len() / 36 { return None; }
+                let mut blocks = Vec::new();
+                rest = tail;
+                for _ in 0..n {
+                    let (block, tail) = read_id(rest)?;
+                    blocks.push(block);
+                    rest = tail;
+                }
+                chain.apply_update(blocks.as_slice())
+            },
+            1 | 2 => {
+                let (bytes, tail) = tail.split_first_chunk::<80>()?;
+                let header = BlockHeader::decode(bytes)?;
+                if *op == 1 {
+                    rest = tail;
+                    chain.apply_header(n, header)
+                } else {
+                    let (anchor, tail) = read_id(tail)?;
+                    rest = tail;
+                    chain.apply_header_connected_to(n, header, anchor)
+                }
+            },
+            _ => return None,
+        };
+        if let Some(updated) = next {
+            chain = updated;
+            out.push(1);
+        } else {
+            out.push(0);
+        }
+        let points = chain.checkpoints();
+        if points.last()?.block != chain.tip() { return None; }
+        out.extend_from_bytes(&(points.len() as u32).to_le_bytes());
+        for point in points {
+            if out.len() > 1_048_576 - 117 { return None; }
+            out.extend_from_bytes(&point.block.height.to_le_bytes());
+            out.extend_from_bytes(&point.block.hash.to_internal());
+            if let Some(header) = point.header {
+                out.push(1);
+                out.extend_from_bytes(&header.encode());
+            } else {
+                out.push(0);
+            }
+        }
+    }
+    Some(out)
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let mut input = Vec::new();
+    if io::stdin().take(65_537).read_to_end(&mut input).is_err() { return 1; }
+    if input.len() > 65_536 { return 2; }
+    let Some(out) = check(input.as_slice()) else { return 2; };
+    match io::write_all(1, out.as_slice()) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}

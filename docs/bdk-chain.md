@@ -12,9 +12,17 @@ Disable defaults and enable only `std`. Both crates share the existing
 Miniscript, Serde, SQLite and hashbrown features off. Upstream test
 dependencies stay outside the build.
 
-The weak `miniscript?/std` reference can add [Miniscript 12.3.8][ms] to
-the lockfile without compiling it. Its [archive][ms-archive] matches commit
-`2a4cdc9230a0336961d502283f6c8bca76462f24`, including the
+The Linux build adds only the two BDK crates. The only feature change
+to existing packages is `std` on `bitcoin` and its dependencies. Compare
+both revisions in `differential/` with this command.
+
+```sh
+CARGO_INCREMENTAL=0 cargo tree --offline --locked --target x86_64-unknown-linux-gnu -f "{p} {f}"
+```
+
+Cargo locks [Miniscript 12.3.8][ms] for the weak `miniscript?/std`
+reference. The tests never compile it. Its [archive][ms-archive] matches
+commit `2a4cdc9230a0336961d502283f6c8bca76462f24`, including the
 [CC0-1.0 license][cc0]. Its manifest accepts the existing `bitcoin` and `bech32`
 pins. It denies unsafe Rust. Keep [Miniscript 13.2.0][ms13] as the only
 Miniscript API used by the tests.

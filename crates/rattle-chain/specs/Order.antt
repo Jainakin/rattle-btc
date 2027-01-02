@@ -1,0 +1,48 @@
+from Prim.Native.Nat use ℕ, ◌≤◌
+from Rattle.rattle_bitcoin.types use identifiers-BlockHash as BlockHash
+from Rattle.rattle_chain.specs.Chain use lookup, valid, walk
+from Rattle.rattle_chain.types use BlockId, CheckPoint, LocalChain
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+-- Once the scan has passed h, there is no hidden second value for h.
+below : (g : BlockHash) (prev : BlockId) (xs : List CheckPoint) (h : ℕ)
+    → walk g (some prev) xs ≡ true → h ≤ prev.height → lookup xs h ≡ none
+below _ _ [] _ _ _ = refl
+below g prev (x ∷ xs) h ok bound =
+    let tail = below g x.block xs h (grind_qf only ok) (grind_qf only (ok, bound)) in
+    grind_qf only (ok, bound, tail)
+
+abbrev pub Equivalent : List CheckPoint → List CheckPoint → Type 0
+Equivalent xs ys = (h : ℕ) → lookup xs h ≡ lookup ys h
+
+-- Both lists start at their least height. Equality of the complete
+-- checkpoint at that height leaves equivalent tails.
+unique : (g : BlockHash) (prev : Option BlockId) (xs ys : List CheckPoint)
+    → walk g prev xs ≡ true → walk g prev ys ≡ true → Equivalent xs ys → xs ≡ ys
+unique _ _ [] [] _ _ _ = refl
+unique _ _ (x ∷ _) [] _ _ same = grind_qf only (same x.block.height)
+unique _ _ [] (y ∷ _) _ _ same = grind_qf only (same y.block.height)
+unique g prev (x ∷ xs) (y ∷ ys) left right same =
+    let lx : walk g (some x.block) xs ≡ true = grind_qf only left in
+    let ry : walk g (some y.block) ys ≡ true = grind_qf only right in
+    let left_first : x.block.height ≤ y.block.height → x ≡ y = λ le.
+        grind_qf only (same x.block.height, below g y.block ys x.block.height ry le) in
+    let right_first : y.block.height ≤ x.block.height → x ≡ y = λ le.
+        grind_qf only (same y.block.height, below g x.block xs y.block.height lx le) in
+    let first : x ≡ y = grind_qf only (left_first, right_first) in
+    let tails : Equivalent xs ys = λ h.
+        grind_qf only (first, same h, below g x.block xs x.block.height lx (grind),
+            below g y.block ys y.block.height ry (grind)) in
+    let rest = unique g (some x.block) xs ys lx (grind_qf only (first, ry)) tails in
+    grind_qf only (first, rest)
+
+-- Equivalent evidence fixes the representation, independent of arrival
+-- order. Incompatible forks need an explicit chain choice.
+pub canonical : (a b : LocalChain) → valid a ≡ true → valid b ≡ true
+    → a.genesis ≡ b.genesis → Equivalent a.points b.points → a.points ≡ b.points
+canonical a b left right network same =
+    unique a.genesis none a.points b.points
+        (grind_qf only left) (grind_qf only (right, network)) same

@@ -16,9 +16,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "bdk_chain"
+version = "0.23.4"
+source = "git+https://github.com/bitcoindevkit/bdk?rev=5dc6e959379982a1661e8f57c3ee7af334627ca5#5dc6e959379982a1661e8f57c3ee7af334627ca5"
+dependencies = [
+ "bdk_core",
+ "bitcoin",
+ "miniscript 12.3.8",
+]
+
+[[package]]
 name = "bdk_coin_select"
 version = "0.4.1"
 source = "git+https://github.com/bitcoindevkit/coin-select?rev=a66cf8244fe4d221d818b2b3929c9107ed0e28d9#a66cf8244fe4d221d818b2b3929c9107ed0e28d9"
+
+[[package]]
+name = "bdk_core"
+version = "0.6.4"
+source = "git+https://github.com/bitcoindevkit/bdk?rev=5dc6e959379982a1661e8f57c3ee7af334627ca5#5dc6e959379982a1661e8f57c3ee7af334627ca5"
+dependencies = [
+ "bitcoin",
+]
 
 [[package]]
 name = "bech32"
@@ -128,6 +146,15 @@ checksum = "3011d1213f159867b13cfd6ac92d2cd5f1345762c63be3554e84092d85a50bbd"
 
 [[package]]
 name = "miniscript"
+version = "12.3.8"
+source = "git+https://github.com/rust-bitcoin/rust-miniscript?rev=2a4cdc9230a0336961d502283f6c8bca76462f24#2a4cdc9230a0336961d502283f6c8bca76462f24"
+dependencies = [
+ "bech32",
+ "bitcoin",
+]
+
+[[package]]
+name = "miniscript"
 version = "13.2.0"
 source = "git+https://github.com/rust-bitcoin/rust-miniscript?rev=783da445c66e72ffd956be8d3c9de5f776e2cde4#783da445c66e72ffd956be8d3c9de5f776e2cde4"
 dependencies = [
@@ -165,10 +192,11 @@ dependencies = [
 name = "rattle-btc-differential"
 version = "0.1.0"
 dependencies = [
+ "bdk_chain",
  "bdk_coin_select",
  "bitcoin-consensus-encoding",
  "bitcoin_hashes 1.2.0",
- "miniscript",
+ "miniscript 13.2.0",
  "psbt-v2",
 ]
 
