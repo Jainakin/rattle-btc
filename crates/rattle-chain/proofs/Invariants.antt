@@ -3,8 +3,16 @@ pub mod Merge
 pub mod Observations
 pub mod Variants
 pub mod Graph
+pub mod Balance
+pub mod Priority
+pub mod Active
+pub mod Utxo
 pub from Chain use *
 pub from Merge use *
 pub from Observations use *
 pub from Variants use *
 pub from Graph use *
+pub from Balance use *
+pub from Priority use *
+pub from Active use *
+pub from Utxo use *

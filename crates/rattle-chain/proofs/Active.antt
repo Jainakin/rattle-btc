@@ -1,0 +1,21 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Active {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, ◌-◌
+use Rattle.rattle_chain.crate.needs {𝓁} as needs
+from Rattle.rattle_chain.specs.Active use scan
+from std.Path use ◌≡◌
+
+pub active-scan-loop-left-preserved : needs.active-scan-loop-left-preserved-goal
+unfolding scan
+active-scan-loop-left-preserved it =
+    let now = it.loop-left in
+    let left : now.left ≡ suc (now.left - 1) = omega only it.loop-left-test.is in
+    let before = rw left at now.invariant in grind_qf
+
+pub active-scan-returns : needs.active-scan-returns-goal
+unfolding scan
+active-scan-returns it =
+    let now = it.loop-left in
+    let done : now.left ≡ 0 = omega only it.loop-left-test.is in
+    let last = rw done at now.invariant in grind_qf

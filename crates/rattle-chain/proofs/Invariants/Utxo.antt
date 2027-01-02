@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Utxo {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+from Rattle.rattle_chain.specs.Balance use keep, unspent
+use Rattle.rattle_chain.specs.Utxo as model
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub utxo-unique : given.utxo-unique-given
+utxo-unique = record {
+    loop-watch = λ now. model.check now.watch-iterator (model.members now.seen)
+        ≡ model.unique now.watched.now;
+}
+
+abbrev pub utxo-project : given.utxo-project-given
+utxo-project = record {
+    loop-watch = λ now. let g = model.index now.g.now in
+        foldl (model.add g now.positions.now now.tip) now.out now.watch-iterator
+        ≡ model.project g now.positions.now now.tip now.watched.now;
+}
+
+abbrev pub utxo-impl-OutputSet-unspent : given.utxo-impl-OutputSet-unspent-given
+utxo-impl-OutputSet-unspent = record {
+    loop-row = λ now. foldl keep now.out now.row-iterator ≡ unspent now.self.now.outputs;
+}

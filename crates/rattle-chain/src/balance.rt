@@ -1,0 +1,145 @@
+use crate::{Balance, Category, TrackedOutput};
+use rattle_bitcoin::Amount;
+
+ghost { use Rattle.rattle_bitcoin.specs.Amount as money };
+ghost { use Rattle.rattle_chain.specs.Balance as model };
+
+pub(crate) fn classify(
+    tip: u32, height: Option<u32>, coinbase: bool, trusted: bool,
+) -> Option<Category>
+    ensures { result ≡ model.classify tip height coinbase trusted }
+{
+    let Some(mined) = height else {
+        if coinbase { return None; }
+        return Some(if trusted { Category::TrustedPending } else { Category::UntrustedPending });
+    };
+    if mined > tip { return None; }
+    // The mining block counts as the first confirmation.
+    if coinbase && tip - mined < 99 { return Some(Category::Immature); }
+    Some(Category::Confirmed)
+}
+
+impl Balance {
+    /// Confirmed and trusted pending outputs, excluding immature coinbases.
+    pub fn trusted_spendable(&self) -> Option<Amount>
+        ensures { result ≡ money.check (model.spendable self.now) }
+    {
+        self.confirmed.checked_add(self.trusted_pending)
+    }
+
+    /// All unspent categories, including immature coinbases. Reject excess value.
+    pub fn total(&self) -> Option<Amount>
+        ensures { result ≡ money.check (model.total self.now) }
+    {
+        self.trusted_spendable()?.checked_add(self.untrusted_pending)?.checked_add(self.immature)
+    }
+}
+
+fn step(mut funds: Balance, row: TrackedOutput) -> Option<Balance>
+    ensures { result ≡ model.step funds row }
+{
+    if row.spent_by.is_some() { return Some(funds); }
+    match row.category {
+        Category::Immature => { funds.immature = funds.immature.checked_add(row.value)?; }
+        Category::TrustedPending => {
+            funds.trusted_pending = funds.trusted_pending.checked_add(row.value)?;
+        }
+        Category::UntrustedPending => {
+            funds.untrusted_pending = funds.untrusted_pending.checked_add(row.value)?;
+        }
+        Category::Confirmed => { funds.confirmed = funds.confirmed.checked_add(row.value)?; }
+    }
+    Some(funds)
+}
+
+pub(crate) fn balance(outputs: &[TrackedOutput]) -> Option<Balance>
+    ensures { result ≡ model.balance outputs.now }
+{
+    let zero = Amount::from_sat(0)?;
+    let mut funds = Balance {
+        immature: zero, trusted_pending: zero, untrusted_pending: zero, confirmed: zero,
+    };
+    for row in outputs {
+        funds = step(funds, *row)?;
+    }
+    let _ = funds.total()?;
+    Some(funds)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{balance, classify};
+    use crate::{Balance, Category, TrackedOutput};
+    use rattle_bitcoin::{Amount, OutPoint, Txid};
+
+    fn sat(n: u64) -> Amount {
+        Amount::from_sat(n).unwrap()
+    }
+
+    fn row(index: u32, n: u64, category: Category) -> TrackedOutput {
+        TrackedOutput {
+            outpoint: OutPoint::new(Txid::from_internal([1; 32]), index),
+            value: sat(n), category, spent_by: None,
+        }
+    }
+
+    #[test]
+    fn spend_in_the_next_block() -> u8 {
+        if classify(100, Some(2), true, true) != Some(Category::Immature)
+            || classify(101, Some(2), true, false) != Some(Category::Confirmed)
+            || classify(102, Some(2), true, true) != Some(Category::Confirmed)
+        { return 1; }
+        if classify(u32::MAX, Some(u32::MAX), true, false) != Some(Category::Immature)
+            || classify(u32::MAX, Some(0), true, false) != Some(Category::Confirmed)
+            || classify(0, Some(0), false, false) != Some(Category::Confirmed)
+        { return 2; }
+        if classify(0, Some(1), false, true).is_some()
+            || classify(0, Some(1), true, false).is_some()
+            || classify(100, None, true, true).is_some()
+        { return 3; }
+        if classify(100, None, false, true) != Some(Category::TrustedPending)
+            || classify(100, None, false, false) != Some(Category::UntrustedPending)
+        { return 4; }
+        0
+    }
+
+    #[test]
+    fn count_unspent_outputs_by_category() -> u8 {
+        let a = row(0, 1, Category::Immature);
+        let b = row(1, 2, Category::TrustedPending);
+        let c = row(2, 4, Category::UntrustedPending);
+        let d = row(3, 8, Category::Confirmed);
+        let e = row(4, 16, Category::Confirmed);
+        let mut spent = row(5, 2_100_000_000_000_000, Category::Confirmed);
+        spent.spent_by = Some(Txid::from_internal([2; 32]));
+        let Some(funds) = balance(&[a, b, spent, c, d, e]) else { return 1; };
+        if funds.immature != sat(1) || funds.trusted_pending != sat(2)
+            || funds.untrusted_pending != sat(4) || funds.confirmed != sat(24)
+        { return 2; }
+        if funds.total() != Some(sat(31)) || funds.trusted_spendable() != Some(sat(26)) {
+            return 3;
+        }
+        if balance(&[e, d, c, b, a]) != Some(funds) { return 4; }
+        let Some(empty) = balance(&[]) else { return 5; };
+        if balance(&[spent]) != Some(empty) || empty.total() != Some(sat(0)) { return 6; }
+        0
+    }
+
+    #[test]
+    fn money_range_applies_across_categories() -> u8 {
+        let limit = 2_100_000_000_000_000u64;
+        let a = row(0, limit - 1, Category::Confirmed);
+        let b = row(1, 1, Category::UntrustedPending);
+        let c = row(2, 1, Category::Immature);
+        let Some(funds) = balance(&[a, b]) else { return 1; };
+        if funds.total() != Some(sat(limit)) || balance(&[a, b, c]).is_some() { return 2; }
+        let d = row(3, 2, Category::Confirmed);
+        if balance(&[a, d]).is_some() || balance(&[c, b, a]).is_some() { return 3; }
+        let excess = Balance {
+            confirmed: sat(limit), trusted_pending: sat(1),
+            untrusted_pending: sat(0), immature: sat(0),
+        };
+        if excess.total().is_some() || excess.trusted_spendable().is_some() { return 4; }
+        0
+    }
+}

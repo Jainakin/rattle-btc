@@ -1,0 +1,219 @@
+//! Choose the starting transactions for canonical traversal. A high stale
+//! anchor affects priority but cannot establish a confirmation.
+
+use crate::{Confirmation, LocalChain, Position, Seen, TxGraph, observations, same_hash};
+use rattle_bitcoin::{Transaction, Txid};
+use std::cmp::Ordering;
+
+ghost { use Rattle.rattle_bitcoin.specs.Commitment as block };
+ghost { use Rattle.rattle_chain.specs.Priority as model };
+
+pub(crate) fn coinbase(tx: &Transaction) -> bool
+    ensures { result ≡ block.coinbase tx.now.inputs }
+{
+    let Some((input, rest)) = tx.inputs.as_slice().split_first() else { return false; };
+    rest.is_empty() && input.previous_output.is_null()
+}
+
+fn active(chain: &LocalChain, a: Confirmation) -> bool
+    ensures { result ≡ model.active chain.now.points a }
+{
+    let Some(p) = chain.get(a.block.height) else { return false; };
+    same_hash(p.block.hash, a.block.hash)
+}
+
+fn first_active(chain: &LocalChain, anchors: &[Confirmation]) -> Option<u32>
+    ensures { result ≡ model.first_active chain.now.points anchors.now }
+{
+    for a in anchors {
+        if active(chain, *a) { return Some(a.block.height); }
+    }
+    None
+}
+
+pub(crate) fn confirmed(graph: &TxGraph, chain: &LocalChain, id: Txid) -> Option<u32>
+    ensures { result ≡ model.confirmed graph.now chain.now id }
+{
+    first_active(chain, graph.anchors(id).as_slice())
+}
+
+fn highest(anchors: &[Confirmation]) -> Option<u32>
+    ensures { result ≡ model.highest anchors.now }
+{
+    Some(anchors.last()?.block.height)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Seed {
+    position: Position,
+    tier: u8,
+    score: u64,
+}
+
+const ACTIVE: u8 = 0;
+const SEEN: u8 = 1;
+const LEFTOVER: u8 = 2;
+
+fn classify(
+    id: Txid, reward: bool, height: Option<u32>, top: Option<u32>, sighting: Option<Seen>,
+) -> Option<Seed>
+    ensures { result ≡ model.classify id reward height top sighting }
+{
+    let position = Position { id, height };
+    if height.is_some() {
+        return Some(Seed { position, tier: ACTIVE, score: top? as u64 });
+    }
+    if reward { return None; }
+    if let Some(time) = sighting {
+        return Some(Seed { position, tier: SEEN, score: time.last });
+    }
+    Some(Seed { position, tier: LEFTOVER, score: top? as u64 })
+}
+
+fn seed(graph: &TxGraph, chain: &LocalChain, id: Txid) -> Option<Seed>
+    ensures { result ≡ model.seed (model.evidence graph.now chain.now) id }
+{
+    let tx = graph.get_tx(id)?;
+    let anchors = graph.anchors(id);
+    let height = first_active(chain, anchors.as_slice());
+    classify(id, coinbase(tx), height, highest(anchors.as_slice()), graph.seen(id))
+}
+
+pub(crate) fn compare(x: Seed, y: Seed) -> Ordering
+    ensures { result ≡ model.compare x y }
+{
+    let a = x.position.id.to_internal();
+    let b = y.position.id.to_internal();
+    x.tier.cmp(&y.tier).then(y.score.cmp(&x.score).then(b.as_slice().cmp(&a.as_slice())))
+}
+
+// A transaction can have several anchors and a sighting. Inspect its
+// body and compute its best evidence once.
+fn ids(graph: &TxGraph) -> Vec<Txid>
+    ensures { result ≡ model.ids graph.now.anchors graph.now.times }
+{
+    let mut out = Vec::new();
+    for a in graph.anchors.as_slice() {
+        out = observations::insert_id(a.id, out.as_slice());
+    }
+    for t in graph.times.as_slice() {
+        out = observations::insert_id(t.id, out.as_slice());
+    }
+    out
+}
+
+fn ranked(graph: &TxGraph, chain: &LocalChain) -> Vec<Seed>
+    ensures { result ≡ model.ranked (model.evidence graph.now chain.now) }
+{
+    let mut out = Vec::new();
+    let keys = ids(graph);
+    for id in keys.as_slice() {
+        if let Some(item) = seed(graph, chain, *id) {
+            out = observations::insert_seed(item, out.as_slice());
+        }
+    }
+    out
+}
+
+pub(crate) fn ordered(graph: &TxGraph, chain: &LocalChain) -> Vec<Position>
+    ensures { result ≡ model.ordered graph.now chain.now }
+{
+    let mut out = Vec::new();
+    let seeds = ranked(graph, chain);
+    for item in seeds.as_slice() {
+        out.push(item.position);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{confirmed, ordered};
+    use crate::{BlockId, Confirmation, LocalChain, TxGraph};
+    use rattle_bitcoin::{
+        AbsoluteLockTime, Amount, BlockHash, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version,
+    };
+
+    fn body(vout: u32) -> Transaction {
+        Transaction {
+            version: Version::from_consensus(2),
+            inputs: Vec::from([TxIn {
+                previous_output: OutPoint::new(Txid::from_internal([0; 32]), vout),
+                script_sig: Vec::new(),
+                sequence: Sequence::from_consensus(u32::MAX),
+                witness: Vec::new(),
+            }]),
+            outputs: Vec::from([TxOut {
+                value: Amount::from_sat(7).unwrap(),
+                script_pubkey: Vec::from([0x51]),
+            }]),
+            lock_time: AbsoluteLockTime::from_consensus(0),
+        }
+    }
+
+    fn block(height: u32, tag: u8) -> BlockId {
+        BlockId { height, hash: BlockHash::from_internal([tag; 32]) }
+    }
+
+    #[test]
+    fn highest_anchor_orders_seeds_but_first_active_anchor_sets_height() -> u8 {
+        let root = block(0, 1);
+        let tip = block(2, 2);
+        let base = LocalChain::from_genesis_hash(root.hash);
+        let Some(chain) = base.apply_update(&[root, tip]) else { return 1; };
+        let mut graph = TxGraph::new();
+        let Some(a) = graph.insert_tx(body(2)) else { return 2; };
+        let Some(b) = graph.insert_tx(body(3)) else { return 3; };
+        graph.insert_anchor(a, Confirmation { block: block(3, 3), time: 0 });
+        graph.insert_anchor(b, Confirmation { block: tip, time: 1 });
+        graph.insert_anchor(a, Confirmation { block: tip, time: 2 });
+        graph.insert_anchor(a, Confirmation { block: root, time: 3 });
+        graph.insert_seen_at(b, u64::MAX);
+        if confirmed(&graph, &chain, a) != Some(0) { return 4; }
+        let order = ordered(&graph, &chain);
+        let seeds = order.as_slice();
+        if seeds.len() != 2 || seeds[0].id != a || seeds[0].height != Some(0)
+            || seeds[1].id != b || seeds[1].height != Some(2)
+        {
+            return 5;
+        }
+        0
+    }
+
+    #[test]
+    fn pending_order_uses_last_sighting_then_internal_txid_then_leftovers() -> u8 {
+        let root = block(0, 1);
+        let chain = LocalChain::from_genesis_hash(root.hash);
+        let mut graph = TxGraph::new();
+        // Internal hashes cc..37 and 89..d3 sort opposite to their display strings.
+        let Some(a) = graph.insert_tx(body(0)) else { return 1; };
+        let Some(b) = graph.insert_tx(body(1)) else { return 2; };
+        let Some(latest) = graph.insert_tx(body(2)) else { return 3; };
+        let Some(stale) = graph.insert_tx(body(3)) else { return 4; };
+        let Some(reward) = graph.insert_tx(body(u32::MAX)) else { return 5; };
+        let Some(_) = graph.insert_tx(body(4)) else { return 6; };
+        graph.insert_seen_at(Txid::from_internal([7; 32]), 8);
+        graph.insert_seen_at(reward, 9);
+        graph.insert_anchor(reward, Confirmation { block: block(0, 2), time: 1 });
+        graph.insert_seen_at(b, 0);
+        graph.insert_seen_at(a, 0);
+        graph.insert_seen_at(latest, u64::MAX);
+        graph.insert_seen_at(latest, 0);
+        graph.insert_anchor(b, Confirmation { block: block(4, 3), time: 2 });
+        graph.insert_anchor(stale, Confirmation { block: block(5, 4), time: 3 });
+        let order = ordered(&graph, &chain);
+        let seeds = order.as_slice();
+        if seeds.len() != 4 || seeds[0].id != latest || seeds[1].id != a
+            || seeds[2].id != b || seeds[3].id != stale || seeds[3].height.is_some()
+        {
+            return 7;
+        }
+        graph.insert_anchor(reward, Confirmation { block: root, time: 4 });
+        let next = ordered(&graph, &chain);
+        let updated = next.as_slice();
+        if updated.len() != 5 || updated[0].id != reward || updated[0].height != Some(0) {
+            return 8;
+        }
+        0
+    }
+}

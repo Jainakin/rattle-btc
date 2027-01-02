@@ -1,0 +1,82 @@
+//! U starts with a genesis hash. Only the watch command emits a reply.
+use crate::{graph, read_blocks};
+use crate::graph::{number, write};
+use rattle_bitcoin::{BlockHash, OutPoint};
+use rattle_chain::{Category, LocalChain, OutputSet, TxGraph, Watch};
+
+fn read_watches(n: u32, input: &[u8]) -> Option<(Vec<Watch>, &[u8])> {
+    if n > u32::try_from(input.len() / 37).ok()? { return None; }
+    let mut rest = input;
+    let mut watched = Vec::new();
+    for _ in 0..n {
+        let (point, tail) = rest.split_first_chunk::<36>()?;
+        let (flag, tail) = tail.split_first()?;
+        if *flag > 1 { return None; }
+        watched.push(Watch { outpoint: OutPoint::decode(point)?, trusted: *flag == 1 });
+        rest = tail;
+    }
+    Some((watched, rest))
+}
+
+fn snapshot(out: &mut Vec<u8>, set: &OutputSet) -> Option<()> {
+    let outputs = set.outputs();
+    number(out, outputs.len())?;
+    for output in outputs {
+        write(out, &output.outpoint.encode())?;
+        write(out, &output.value.to_sat().to_le_bytes())?;
+        let category: u8 = match output.category {
+            Category::Immature => 0,
+            Category::TrustedPending => 1,
+            Category::UntrustedPending => 2,
+            Category::Confirmed => 3,
+        };
+        if let Some(id) = output.spent_by {
+            write(out, &[category, 1])?;
+            write(out, &id.to_internal())?;
+        } else {
+            write(out, &[category, 0])?;
+        }
+    }
+    let unspent = set.unspent();
+    number(out, unspent.len())?;
+    for output in unspent.as_slice() {
+        write(out, &output.outpoint.encode())?;
+    }
+    let balance = set.balance();
+    write(out, &balance.immature.to_sat().to_le_bytes())?;
+    write(out, &balance.trusted_pending.to_sat().to_le_bytes())?;
+    write(out, &balance.untrusted_pending.to_sat().to_le_bytes())?;
+    write(out, &balance.confirmed.to_sat().to_le_bytes())
+}
+
+pub(crate) fn check(input: &[u8]) -> Option<Vec<u8>> {
+    let (genesis, mut rest) = input.split_first_chunk::<32>()?;
+    let mut chain = LocalChain::from_genesis_hash(BlockHash::from_internal(*genesis));
+    let mut txs = TxGraph::new();
+    let mut out = Vec::new();
+    for _ in input {
+        if rest.is_empty() { break; }
+        let (op, tail) = rest.split_first()?;
+        if *op <= 2 {
+            rest = graph::insert(&mut txs, *op, tail)?;
+            continue;
+        }
+        let (count, tail) = tail.split_first_chunk::<4>()?;
+        let n = u32::from_le_bytes(*count);
+        match *op {
+            3 => {
+                let (blocks, tail) = read_blocks(n, tail)?;
+                chain = chain.apply_update(blocks.as_slice())?;
+                rest = tail;
+            },
+            4 => {
+                let (watched, tail) = read_watches(n, tail)?;
+                let set = txs.track(&chain, watched.as_slice())?;
+                snapshot(&mut out, &set)?;
+                rest = tail;
+            },
+            _ => return None,
+        }
+    }
+    Some(out)
+}

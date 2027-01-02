@@ -1,0 +1,164 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.core.specs.Lemmas.Traits.Cmp use backward, by_ordering, flipped, nat_total, text_total, then_total, total_on
+from Rattle.core.specs.Traits.Cmp use Equal, Greater, IsTotalOrder, Less, Ordering, and_then, nat_cmp
+from Rattle.rattle_bitcoin.specs.Commitment use coinbase
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid
+from Rattle.rattle_chain.specs.Chain use lookup, same_hash
+from Rattle.rattle_chain.specs.Graph use Bodies, bodies
+from Rattle.rattle_chain.specs.Observations use
+    anchors, id_order, insert, insert_id, keep, placed, put, seen
+from Rattle.rattle_chain.types use
+    CheckPoint, Confirmation, LocalChain, Position, Seen, TxGraph, observations-Anchor as Anchor,
+    observations-Observation as Observation, priority-Seed as Seed
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub active : List CheckPoint → Confirmation → Bool
+active points a = elim (lookup points a.block.height) [
+  | none ↦ false
+  | some p ↦ same_hash p.block.hash a.block.hash
+]
+
+abbrev pub first_active : List CheckPoint → List Confirmation → Option ℕ
+first_active _ [] = none
+first_active points (a ∷ rest) =
+    cond (active points a) (some a.block.height) (first_active points rest)
+
+abbrev pub confirmed : TxGraph → LocalChain → Txid → Option ℕ
+confirmed g c id = first_active c.points (anchors g.anchors id)
+
+pub same_confirmation : (x y : TxGraph) (c d : LocalChain) (id : Txid)
+    → x.anchors ≡ y.anchors → c.points ≡ d.points → confirmed x c id ≡ confirmed y d id
+same_confirmation x y c d id as_eq ps_eq = λ i. first_active (ps_eq i) (anchors (as_eq i) id)
+
+-- The maximum anchor determines priority, including when a different,
+-- lower anchor supplies the first confirmation on this chain.
+abbrev pub highest : List Confirmation → Option ℕ
+highest xs = elim (get_elem? xs (length xs - 1)) [ none ↦ none | some a ↦ some a.block.height ]
+
+abbrev pub classify : Txid → Bool → Option ℕ → Option ℕ → Option Seen → Option Seed
+classify id reward height top sighting = elim height [
+  | some h ↦ elim top [
+      | none ↦ none
+      | some n ↦ some (record { position = record { id = id; height = some h }; tier = 0; score = n })
+    ]
+  | none ↦ cond reward none (elim sighting [
+      | some time ↦ some (record { position = record { id = id; height = none }; tier = 1; score = time.last })
+      | none ↦ elim top [
+          | none ↦ none
+          | some n ↦ some (record { position = record { id = id; height = none }; tier = 2; score = n })
+        ]
+    ])
+]
+
+pub record Evidence : Type 0 where
+  pub table : Bodies
+  pub blocks : List Anchor
+  pub times : List Observation
+  pub points : List CheckPoint
+
+abbrev pub evidence : TxGraph → LocalChain → Evidence
+evidence g c = record { table = bodies g.entries; blocks = g.anchors; times = g.times; points = c.points }
+
+abbrev pub seed : Evidence → Txid → Option Seed
+seed e id = elim (e.table id.bytes) [
+  | none ↦ none
+  | some tx ↦
+      let xs = anchors e.blocks id in
+      classify id (coinbase tx.inputs) (first_active e.points xs) (highest xs) (seen id e.times)
+]
+
+abbrev pub compare : Seed → Seed → Ordering
+compare x y = and_then (nat_cmp x.tier y.tier)
+    (and_then (nat_cmp y.score x.score) (id_order y.position.id x.position.id))
+
+pub total : IsTotalOrder compare
+total = then_total (total_on (λ (x : Seed). x.tier) nat_total)
+    (backward (then_total (total_on (λ (x : Seed). x.score) nat_total)
+        (total_on (λ (x : Seed). x.position.id.bytes) text_total)))
+
+abbrev pub add_anchor : List Txid → Anchor → List Txid
+add_anchor ids a = insert_id a.id ids
+
+abbrev pub add_seen : List Txid → Observation → List Txid
+add_seen ids t = insert_id t.id ids
+
+abbrev pub ids : List Anchor → List Observation → List Txid
+ids blocks times = foldl add_seen (foldl add_anchor [] blocks) times
+
+abbrev pub insert_seed : Seed → List Seed → List Seed
+insert_seed = insert compare keep
+
+abbrev pub add : List Seed → Option Seed → List Seed
+add xs none = xs
+add xs (some item) = insert_seed item xs
+
+abbrev pub rank : Evidence → List Seed → Txid → List Seed
+rank e xs id = add xs (seed e id)
+
+abbrev pub append : List Position → Seed → List Position
+append xs item = xs ++ [ item.position ]
+
+abbrev pub ranked : Evidence → List Seed
+ranked e = foldl (rank e) [] (ids e.blocks e.times)
+
+abbrev pub ordered : TxGraph → LocalChain → List Position
+ordered g c = foldl append [] (ranked (evidence g c))
+
+pub same_order : (x y : TxGraph) (c d : LocalChain)
+    → bodies x.entries ≡ bodies y.entries → x.anchors ≡ y.anchors → x.times ≡ y.times
+    → c.points ≡ d.points → ordered x c ≡ ordered y d
+same_order x y c d table_eq as_eq ts_eq ps_eq = λ i.
+    foldl append [] (ranked (record {
+        table = table_eq i; blocks = as_eq i; times = ts_eq i; points = ps_eq i;
+    }))
+
+-- Adjacent seeds must be strictly ordered, even at equal heights or times.
+abbrev before : Seed → List Seed → Bool
+before _ [] = true
+before x (y ∷ _) = elim (compare x y) [ Less ↦ true | Equal ↦ false | Greater ↦ false ]
+
+abbrev pub strict : List Seed → Bool
+strict [] = true
+strict (x ∷ xs) = before x xs && strict xs
+
+ahead : (a x : Seed) (xs : List Seed) → compare a x ≡ Less → before a xs ≡ true
+    → before a (put compare keep x xs) ≡ true
+ahead a x [] less _ = grind_qf only less
+ahead a x (y ∷ ys) less prev =
+    by_ordering (compare x y)
+        (λ lt. grind_qf only (lt, less))
+        (λ eq. grind_qf only (eq, less))
+        (λ gt. grind_qf only (gt, prev))
+
+replace_head : (x y : Seed) (xs : List Seed) → compare x y ≡ Equal
+    → before y xs ≡ true → before x xs ≡ true
+replace_head _ _ [] _ _ = refl
+replace_head x y (z ∷ _) same prev = grind_qf only (total.congr x y z same, prev)
+
+sorted_put : (x : Seed) (xs : List Seed) → strict xs ≡ true
+    → strict (put compare keep x xs) ≡ true
+sorted_put _ [] _ = refl
+sorted_put x (y ∷ ys) ok =
+    let prev : before y ys ≡ true = grind_qf only ok in
+    let rest = sorted_put x ys (grind_qf only ok) in
+    by_ordering (compare x y)
+        (λ lt. grind_qf only (lt, ok))
+        (λ eq. grind_qf only (eq, ok, replace_head x y ys eq prev))
+        (λ gt. grind_qf only (gt, rest, ahead y x ys (flipped total gt) prev))
+
+sorted_add : (xs : List Seed) (item : Option Seed) → strict xs ≡ true → strict (add xs item) ≡ true
+sorted_add _ none ok = ok
+sorted_add xs (some x) ok = ap strict (placed {cmp = compare} {join = keep} x [] xs) ∙ sorted_put x xs ok
+
+sorted_fold : (e : Evidence) (xs : List Seed) (keys : List Txid) → strict xs ≡ true
+    → strict (foldl (rank e) xs keys) ≡ true
+sorted_fold _ _ [] ok = ok
+sorted_fold e xs (id ∷ tail) ok =
+    sorted_fold e (rank e xs id) tail (sorted_add xs (seed e id) ok)
+
+pub sorted : (e : Evidence) → strict (ranked e) ≡ true
+sorted e = sorted_fold e [] (ids e.blocks e.times) refl

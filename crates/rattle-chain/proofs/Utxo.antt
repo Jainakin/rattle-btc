@@ -1,0 +1,19 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Utxo {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes
+use Rattle.rattle_chain.crate.needs {𝓁} as needs
+from Rattle.rattle_chain.specs.Utxo use mark, members
+from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from std.Path use ◌≡◌
+
+pub utxo-remember-returns : needs.utxo-remember-returns-goal
+utxo-remember-returns it =
+    let change = it.insert.ensures.value.1 in
+    let updated : (query : Bytes) → members it.args.seen.new query
+        ≡ mark (members it.args.seen.old) it.args.key query = λ query.
+      let found = lookup-inserted text_total it.args.key tt query
+          it.args.seen.old (change.0).0.ascends in
+      grind_qf (change.1, found) in
+    (it.insert.ensures.value.0, λ i query. updated query i)

@@ -5,13 +5,13 @@ use rattle_chain::{Confirmation, TxGraph};
 
 pub(crate) const LIMIT: usize = 16_777_216;
 
-fn write(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
+pub(crate) fn write(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
     if out.len().checked_add(bytes.len())? > LIMIT { return None; }
     out.extend_from_bytes(bytes);
     Some(())
 }
 
-fn number(out: &mut Vec<u8>, n: usize) -> Option<()> {
+pub(crate) fn number(out: &mut Vec<u8>, n: usize) -> Option<()> {
     write(out, &u32::try_from(n).ok()?.to_le_bytes())
 }
 
@@ -21,6 +21,32 @@ fn found(out: &mut Vec<u8>, bytes: &[u8]) -> Option<()> {
     write(out, bytes)
 }
 
+pub(crate) fn insert<'a>(graph: &mut TxGraph, op: u8, input: &'a [u8]) -> Option<&'a [u8]> {
+    if op == 0 {
+        let (size, tail) = input.split_first_chunk::<4>()?;
+        let len = usize::try_from(u32::from_le_bytes(*size)).ok()?;
+        let (bytes, tail) = tail.split_at_checked(len)?;
+        graph.insert_tx(Transaction::decode(bytes)?)?;
+        return Some(tail);
+    }
+    let (raw, tail) = input.split_first_chunk::<32>()?;
+    let id = Txid::from_internal(*raw);
+    match op {
+        1 => {
+            let (block, tail) = read_id(tail)?;
+            let (time, tail) = tail.split_first_chunk::<8>()?;
+            graph.insert_anchor(id, Confirmation { block, time: u64::from_le_bytes(*time) });
+            Some(tail)
+        },
+        2 => {
+            let (time, tail) = tail.split_first_chunk::<8>()?;
+            graph.insert_seen_at(id, u64::from_le_bytes(*time));
+            Some(tail)
+        },
+        _ => None,
+    }
+}
+
 pub(crate) fn check(input: &[u8]) -> Option<Vec<u8>> {
     let mut graph = TxGraph::new();
     let mut out = Vec::new();
@@ -28,29 +54,14 @@ pub(crate) fn check(input: &[u8]) -> Option<Vec<u8>> {
     for _ in input {
         if rest.is_empty() { break; }
         let (op, tail) = rest.split_first()?;
-        if *op == 0 {
-            let (size, tail) = tail.split_first_chunk::<4>()?;
-            let len = usize::try_from(u32::from_le_bytes(*size)).ok()?;
-            let (bytes, tail) = tail.split_at_checked(len)?;
-            graph.insert_tx(Transaction::decode(bytes)?)?;
-            rest = tail;
+        if *op <= 2 {
+            rest = insert(&mut graph, *op, tail)?;
             continue;
         }
         let (raw, tail) = tail.split_first_chunk::<32>()?;
         let id = Txid::from_internal(*raw);
         rest = tail;
         match *op {
-            1 => {
-                let (block, tail) = read_id(rest)?;
-                let (time, tail) = tail.split_first_chunk::<8>()?;
-                graph.insert_anchor(id, Confirmation { block, time: u64::from_le_bytes(*time) });
-                rest = tail;
-            },
-            2 => {
-                let (time, tail) = rest.split_first_chunk::<8>()?;
-                graph.insert_seen_at(id, u64::from_le_bytes(*time));
-                rest = tail;
-            },
             3 => {
                 if let Some(tx) = graph.get_tx(id) {
                     found(&mut out, tx.encode(true)?.as_slice())?;

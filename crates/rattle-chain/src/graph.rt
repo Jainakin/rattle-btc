@@ -15,7 +15,7 @@ ghost { from std.List use foldl };
 type Bodies = BTreeMap<Vec<u8>, Transaction>;
 type Spends = BTreeMap<Vec<u8>, Vec<Txid>>;
 
-fn same_id(a: Txid, b: Txid) -> bool
+pub(crate) fn same_id(a: Txid, b: Txid) -> bool
     ensures { result ≡ model.same_id a b }
 {
     a.to_internal() == b.to_internal()

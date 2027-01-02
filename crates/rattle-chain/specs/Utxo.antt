@@ -1,0 +1,168 @@
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Traits.Cmp use text_cmp, text_eq
+from Rattle.rattle_bitcoin.specs.Commitment use coinbase
+from Rattle.rattle_bitcoin.specs.Outpoint use encode
+from Rattle.rattle_bitcoin.specs.Transaction use Bytes
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid
+from Rattle.rattle_chain.specs.Active use Positions, Source, find, select, source, spender, same_source
+use Rattle.rattle_chain.specs.Balance as funds
+from Rattle.rattle_chain.specs.Chain use tip, valid
+use Rattle.rattle_chain.specs.Graph as graph
+from Rattle.rattle_chain.specs.Order use Equivalent, canonical
+from Rattle.rattle_chain.types use
+    LocalChain, OutputSet, Position, TrackedOutput, TxGraph, Watch
+from Rattle.std.specs.Collections.BTree use BTreeMap, has, is_some
+from native.List use length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌
+from std.List use List, [], foldl, foldl-append, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub present : Option Position → Bool
+present = is_some
+
+abbrev Seen : Type 0
+Seen = Bytes → Bool
+
+abbrev pub members : BTreeMap Bytes (Unit {0}) → Seen
+members set q = has (text_cmp q) set
+
+abbrev pub mark : Seen → Bytes → Seen
+mark seen key q = cond (text_eq q key) true (seen q)
+
+abbrev pub check : List Watch → Seen → Bool
+check [] _ = true
+check (w ∷ ws) seen = let key = encode w.outpoint in
+    cond (seen key) false (check ws (mark seen key))
+
+abbrev pub unique : List Watch → Bool
+unique ws = check ws (λ _. false)
+
+pub record Index : Type 0 where
+    pub bodies : graph.Bodies
+    pub spends : graph.Edges
+
+abbrev pub index : TxGraph → Index
+index g = record { bodies = graph.bodies g.entries; spends = graph.spenders g.spends }
+
+abbrev pub row : Index → Positions → ℕ → Watch → Option TrackedOutput
+row g ps h w = let p = w.outpoint in elim (find ps p.txid) [
+  | none ↦ none
+  | some pos ↦ elim (g.bodies p.txid.bytes) [
+      | none ↦ none
+      | some tx ↦ elim (graph.output g.bodies p) [
+          | none ↦ none
+          | some output ↦ elim (funds.classify h pos.height (coinbase tx.inputs) w.trusted) [
+              | none ↦ none
+              | some cat ↦ some (record {
+                    outpoint = p; value = output.value; category = cat;
+                    spent_by = spender ps (g.spends (encode p));
+                })
+            ]
+        ]
+    ]
+]
+
+abbrev pub add : Index → Positions → ℕ → List TrackedOutput → Watch → List TrackedOutput
+add g ps h out w = elim (row g ps h w) [
+  | none ↦ out
+  | some x ↦ out ++ [ x ]
+]
+
+abbrev pub project : Index → Positions → ℕ → List Watch → List TrackedOutput
+project g ps h = foldl (add g ps h) []
+
+abbrev build : Source → ℕ → List Watch → Option OutputSet
+build s h ws =
+    let ps = select s in
+    let rows = project (record { bodies = s.bodies; spends = s.spends }) ps h ws in
+    cond (unique ws) (elim (funds.balance rows) [
+      | none ↦ none
+      | some b ↦ some (record { positions = ps; outputs = rows; balance = b })
+    ]) none
+
+abbrev pub track : TxGraph → LocalChain → List Watch → Option OutputSet
+track g c = build (source g c) (tip c).height
+
+-- Every edge, including a competing or unwatched transaction, is
+-- checked against the same selected history that produced the rows.
+abbrev pub free : Positions → List Txid → Bool
+free _ [] = true
+free ps (id ∷ ids) = not (present (find ps id)) && free ps ids
+
+pub no_spender : (ps : Positions) (ids : List Txid)
+    → spender ps ids ≡ none → free ps ids ≡ true
+no_spender _ [] _ = refl
+no_spender ps (id ∷ ids) empty =
+    let tail = no_spender ps ids (grind_qf only empty) in
+    grind_qf only (empty, tail)
+
+-- Disconnecting a spender restores availability exactly when no other
+-- candidate wins. In particular a pending spender still consumes its input.
+pub restored : (ps : Positions) (ids : List Txid)
+    → free ps ids ≡ true → spender ps ids ≡ none
+restored _ [] _ = refl
+restored ps (id ∷ ids) vacant =
+    let tail = restored ps ids (grind_qf only vacant) in
+    grind_qf only (vacant, tail)
+
+abbrev pub clear : graph.Edges → Positions → List TrackedOutput → Bool
+clear _ _ [] = true
+clear e ps (x ∷ xs) = not (is_some x.spent_by)
+    && free ps (e (encode x.outpoint)) && clear e ps xs
+
+extend_clear : (e : graph.Edges) (ps : Positions) (xs : List TrackedOutput) (x : TrackedOutput)
+    → clear e ps xs ≡ true → x.spent_by ≡ none → free ps (e (encode x.outpoint)) ≡ true
+    → clear e ps (xs ++ [ x ]) ≡ true
+extend_clear _ _ [] _ _ empty vacant = grind_qf only (empty, vacant)
+extend_clear e ps (y ∷ ys) x ok empty vacant =
+    let tail = extend_clear e ps ys x (grind_qf only ok) empty vacant in
+    grind_qf only (ok, tail)
+
+checked_row : (e : graph.Edges) (ps : Positions) (out : List TrackedOutput) (x : TrackedOutput)
+    → clear e ps (funds.unspent out) ≡ true
+    → x.spent_by ≡ spender ps (e (encode x.outpoint))
+    → clear e ps (funds.unspent (out ++ [ x ])) ≡ true
+checked_row e ps out x ok honest =
+    let keep : x.spent_by ≡ none → clear e ps (funds.unspent out ++ [ x ]) ≡ true = λ empty.
+        extend_clear e ps (funds.unspent out) x ok empty
+            (no_spender ps (e (encode x.outpoint)) (grind_qf only (honest, empty))) in
+    grind_qf only (ok, keep, foldl-append funds.keep [] out [ x ])
+
+checked_add : (g : Index) (ps : Positions) (h : ℕ) (out : List TrackedOutput) (w : Watch)
+    → clear g.spends ps (funds.unspent out) ≡ true
+    → clear g.spends ps (funds.unspent (add g ps h out w)) ≡ true
+checked_add g ps h out w ok =
+    let added : (x : TrackedOutput) → row g ps h w ≡ some x
+        → clear g.spends ps (funds.unspent (out ++ [ x ])) ≡ true = λ x match.
+          checked_row g.spends ps out x ok (grind_qf only match) in
+    grind only (ok, added)
+
+checked_all : (g : Index) (ps : Positions) (h : ℕ) (ws : List Watch) (out : List TrackedOutput)
+    → clear g.spends ps (funds.unspent out) ≡ true
+    → clear g.spends ps (funds.unspent (foldl (add g ps h) out ws)) ≡ true
+checked_all _ _ _ [] _ ok = ok
+checked_all g ps h (w ∷ ws) out ok =
+    checked_all g ps h ws (add g ps h out w) (checked_add g ps h out w ok)
+
+pub excludes_spent : (g : TxGraph) (c : LocalChain) (ws : List Watch) (view : OutputSet)
+    → track g c ws ≡ some view
+    → clear (graph.spenders g.spends) view.positions (funds.unspent view.outputs) ≡ true
+      × (funds.balance (funds.unspent view.outputs) ≡ some view.balance)
+excludes_spent g c ws view ok =
+    let safe = checked_all (index g) (select (source g c)) (tip c).height ws [] refl in
+    (grind_qf only (ok, safe), grind_qf only (ok, funds.unspent_balance view.outputs))
+
+-- M5.T01's per-height equivalence and M5.T02's keyed evidence suffice
+-- for equal snapshots, including after returning to a previous branch.
+pub equivalent_view : (x y : TxGraph) (c d : LocalChain) (ws : List Watch)
+    → graph.bodies x.entries ≡ graph.bodies y.entries
+    → graph.spenders x.spends ≡ graph.spenders y.spends
+    → length x.entries ≡ length y.entries → x.anchors ≡ y.anchors → x.times ≡ y.times
+    → valid c ≡ true → valid d ≡ true → c.genesis ≡ d.genesis → Equivalent c.points d.points
+    → track x c ws ≡ track y d ws
+equivalent_view x y c d ws bodies spends count anchors times left right network same =
+    let points = canonical c d left right network same in
+    let evidence = same_source x y c d bodies spends count anchors times points in
+    let height : (tip c).height ≡ (tip d).height = grind_qf only (points, network) in
+    λ i. build (evidence i) (height i) ws

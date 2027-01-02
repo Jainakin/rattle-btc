@@ -8,9 +8,13 @@ mod merge;
 mod graph;
 mod observations;
 mod variants;
+mod balance;
+mod priority;
+mod active;
+mod utxo;
 
 use observations::{Anchor, Observation};
-use rattle_bitcoin::{Transaction, Txid};
+use rattle_bitcoin::{Amount, OutPoint, Transaction, Txid};
 use std::collections::BTreeMap;
 
 use rattle_bitcoin::{BlockHash, BlockHeader};
@@ -244,3 +248,53 @@ pub struct TxGraph {
 mod tests;
 #[cfg(test)]
 mod graph_tests;
+
+/// A wallet's trust decision applies to one pending output.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Watch {
+    pub outpoint: OutPoint,
+    pub trusted: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    Immature,
+    TrustedPending,
+    UntrustedPending,
+    Confirmed,
+}
+
+/// Category describes the creator even if the output has since been spent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct TrackedOutput {
+    pub outpoint: OutPoint,
+    pub value: Amount,
+    pub category: Category,
+    pub spent_by: Option<Txid>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Balance {
+    pub immature: Amount,
+    pub trusted_pending: Amount,
+    pub untrusted_pending: Amount,
+    pub confirmed: Amount,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Position {
+    pub(crate) id: Txid,
+    pub(crate) height: Option<u32>,
+}
+
+/// A snapshot at one chain tip. Subsequent graph or chain changes
+/// require a new call to track.
+#[derive(Drop)]
+pub struct OutputSet {
+    positions: Vec<Position>,
+    outputs: Vec<TrackedOutput>,
+    balance: Balance,
+}
+
+#[cfg(test)]
+mod utxo_tests;
