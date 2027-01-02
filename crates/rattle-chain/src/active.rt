@@ -89,7 +89,8 @@ fn scan(
     let mut i: usize = 0;
     while left > 0 {
         if i >= pending.len() { return Some(pending); }
-        pending = visit(g, c, fixed, root.height, pending, i)?;
+        let next = visit(g, c, fixed, root.height, pending, i)?;
+        pending = next;
         i += 1;
         left -= 1;
     }

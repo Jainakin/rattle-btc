@@ -4,7 +4,25 @@ mod Active {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use suc, ◌-◌
 use Rattle.rattle_chain.crate.needs {𝓁} as needs
 from Rattle.rattle_chain.specs.Active use scan
+from native.List use get_elem?-eq-none
 from std.Path use ◌≡◌
+
+pub active-visit-returns-in_err-p : needs.active-visit-returns-in_err-p-goal
+active-visit-returns-in_err-p it = grind (get_elem?-eq-none)
+
+pub active-scan-returns-then-i-len : needs.active-scan-returns-then-i-len-goal
+unfolding scan
+active-scan-returns-then-i-len it =
+    let now = it.loop-left in
+    let left : now.left ≡ suc (now.left - 1) = omega only it.loop-left-test.is in
+    let before = rw left at now.invariant in grind_qf
+
+pub active-scan-returns-in_err-next : needs.active-scan-returns-in_err-next-goal
+unfolding scan
+active-scan-returns-in_err-next it =
+    let now = it.loop-left in
+    let left : now.left ≡ suc (now.left - 1) = omega only it.loop-left-test.is in
+    let before = rw left at now.invariant in grind_qf
 
 pub active-scan-loop-left-preserved : needs.active-scan-loop-left-preserved-goal
 unfolding scan

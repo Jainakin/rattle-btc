@@ -89,7 +89,7 @@ impl OutputSet {
     {
         let mut out = Vec::new();
         for row in self.outputs.as_slice() {
-            if row.spent_by.is_some() { out.push(*row); }
+            if row.spent_by.is_none() { out.push(*row); }
         }
         out
     }
