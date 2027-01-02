@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 
+[dev-dependencies.bdk_chain]
+git = "https://github.com/bitcoindevkit/bdk"
+rev = "5dc6e959379982a1661e8f57c3ee7af334627ca5"
+features = ["std"]
+default-features = false
+
 [dev-dependencies.bdk_coin_select]
 git = "https://github.com/bitcoindevkit/coin-select"
 rev = "a66cf8244fe4d221d818b2b3929c9107ed0e28d9"
@@ -43,6 +49,9 @@ hex-0 = { package = "hex-conservative", git = "https://github.com/rust-bitcoin/h
 hex-1 = { package = "hex-conservative", git = "https://github.com/rust-bitcoin/hex-conservative", rev = "c200bf3a158417ea7e9020828f2cce1cca0a6e94" }
 arrayvec = { git = "https://github.com/bluss/arrayvec", rev = "f1a57539648565150cace9873f86240a7186aa0e" }
 secp256k1 = { git = "https://git.rust-bitcoin.org/rust-bitcoin/rust-secp256k1", rev = "5b153905414c1da6e1b5780860fecf18ceac30de" }
+
+# Cargo locks BDK's optional Miniscript 12 even with the feature off.
+miniscript = { git = "https://github.com/rust-bitcoin/rust-miniscript", rev = "2a4cdc9230a0336961d502283f6c8bca76462f24" }
 
 # Build dependencies of secp256k1-sys.
 cc = { git = "https://github.com/rust-lang/cc-rs", rev = "1adf7d5ac5626081cfe141473eb9b4646e90dad7" }

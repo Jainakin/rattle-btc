@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "chain",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//crates/rattle-bitcoin:rattle_bitcoin",
+        "//crates/rattle-chain:rattle_chain",
+        "@rattle//library/std",
+    ],
+)

@@ -1,0 +1,28 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Chain {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Chain as model
+from std.List use foldl
+from std.Option use none
+from std.Path use ◌≡◌
+
+abbrev pub lookup : given.lookup-given
+lookup = record {
+    loop-point = λ now. model.lookup now.point-iterator now.height ≡ model.lookup now.points.now now.height;
+}
+
+abbrev pub plain : given.plain-given
+plain = record {
+    loop-id = λ now. foldl model.add now.out now.id-iterator ≡ model.plain now.ids.now;
+}
+
+abbrev pub ordered : given.ordered-given
+ordered = record {
+    loop-point = λ now. model.ordered now.prev now.point-iterator ≡ model.ordered none now.points.now;
+}
+
+abbrev pub walk : given.walk-given
+walk = record {
+    loop-point = λ now. model.walk now.anchor now.prev now.point-iterator ≡ model.walk now.anchor none now.points.now;
+}

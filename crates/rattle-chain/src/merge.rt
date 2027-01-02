@@ -1,0 +1,156 @@
+//! Ascending merge of two strictly ordered checkpoint sequences.
+use crate::{CheckPoint, same_hash};
+
+ghost { use Rattle.rattle_chain.specs.Merge as model };
+
+// Only heights above the latest match decide whether the tips connect.
+// Fork means that the update replaced the first old height above it.
+#[derive(Clone, Copy)]
+enum Link {
+    Separate,
+    Match,
+    LocalOnly,
+    NewOnly,
+    Ambiguous,
+    Fork,
+}
+
+fn local(link: Link) -> Link
+    ensures { result ≡ model.local link }
+{
+    match link {
+        Link::Match => Link::LocalOnly,
+        Link::NewOnly => Link::Ambiguous,
+        _ => link,
+    }
+}
+
+fn incoming(link: Link) -> Link
+    ensures { result ≡ model.incoming link }
+{
+    match link {
+        Link::Match => Link::NewOnly,
+        Link::LocalOnly => Link::Ambiguous,
+        _ => link,
+    }
+}
+
+fn conflict(link: Link) -> Link
+    ensures { result ≡ model.conflict link }
+{
+    match link {
+        Link::Match => Link::Fork,
+        Link::NewOnly => Link::Fork,
+        Link::LocalOnly => Link::Ambiguous,
+        _ => link,
+    }
+}
+
+fn connected(link: Link) -> bool
+    ensures { result ≡ model.connected link }
+{
+    match link {
+        Link::Separate => false,
+        Link::Ambiguous => false,
+        _ => true,
+    }
+}
+
+#[derive(Drop)]
+struct Scan {
+    i: usize,
+    j: usize,
+    link: Link,
+    // Every conflict displaces all later omitted checkpoints.
+    forked: bool,
+    points: Vec<CheckPoint>,
+}
+
+type Entry = (CheckPoint, usize);
+
+fn peek(points: &[CheckPoint], index: usize) -> Option<Entry>
+    ensures { result ≡ model.peek points.now index }
+{
+    if index >= points.len() { return None; }
+    Some((points[index], index + 1))
+}
+
+fn take_old(mut s: Scan, a: Entry) -> Scan
+    ensures { result ≡ model.take_old s a }
+{
+    s.i = a.1;
+    s.link = local(s.link);
+    if !s.forked { s.points.push(a.0); }
+    s
+}
+
+fn take_new(mut s: Scan, b: Entry) -> Scan
+    ensures { result ≡ model.take_new s b }
+{
+    s.j = b.1;
+    s.link = incoming(s.link);
+    s.points.push(b.0);
+    s
+}
+
+fn replay(a: CheckPoint, b: CheckPoint) -> CheckPoint
+    ensures { result ≡ model.replay a b }
+{
+    if b.header.is_some() { b } else { a }
+}
+
+fn overlap(mut s: Scan, a: Entry, b: Entry) -> Scan
+    ensures { result ≡ model.overlap s a b }
+{
+    s.i = a.1;
+    s.j = b.1;
+    if same_hash(a.0.block.hash, b.0.block.hash) {
+        s.link = Link::Match;
+        s.points.push(replay(a.0, b.0));
+    } else {
+        s.link = conflict(s.link);
+        s.forked = true;
+        s.points.push(b.0);
+    }
+    s
+}
+
+fn step(s: Scan, old: Option<Entry>, update: Option<Entry>) -> Scan
+    ensures { result ≡ model.step s old update }
+{
+    match (old, update) {
+        (None, None) => s,
+        (Some(a), None) => take_old(s, a),
+        (None, Some(b)) => take_new(s, b),
+        (Some(a), Some(b)) => {
+            if a.0.block.height < b.0.block.height { return take_old(s, a); }
+            if b.0.block.height < a.0.block.height { return take_new(s, b); }
+            overlap(s, a, b)
+        }
+    }
+}
+
+fn sweep(count: usize, old: &[CheckPoint], update: &[CheckPoint], initial: Scan) -> Scan
+    ensures { result ≡ model.sweep count old.now update.now initial }
+{
+    let mut scan = initial;
+    let mut left = count;
+    while left > 0 {
+        let a = peek(old, scan.i);
+        let b = peek(update, scan.j);
+        scan = step(scan, a, b);
+        left -= 1;
+    }
+    scan
+}
+
+pub(crate) fn merge(old: &[CheckPoint], update: &[CheckPoint]) -> Option<Vec<CheckPoint>>
+    ensures { result ≡ model.merge old.now update.now }
+{
+    let start = Scan { i: 0, j: 0, link: Link::Separate, forked: false, points: Vec::new() };
+    // Each step consumes at least one remaining point. Split the budget
+    // to avoid adding lengths. An exhausted pair leaves the scan unchanged.
+    let part = sweep(old.len(), old, update, start);
+    let done = sweep(update.len(), old, update, part);
+    if connected(done.link) { Some(done.points) } else { None }
+}

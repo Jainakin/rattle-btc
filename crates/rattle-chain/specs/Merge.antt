@@ -1,0 +1,89 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from Rattle.rattle_chain.specs.Chain use same_hash
+from Rattle.rattle_chain.types use CheckPoint, merge-Link as Link, merge-Scan as Scan
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- A match starts a fresh connection check. Above it, the first old
+-- height must be replaced if both chains supply further checkpoints.
+abbrev pub local : Link → Link
+local Link.Match = Link.LocalOnly
+local Link.NewOnly = Link.Ambiguous
+local link = link
+
+abbrev pub incoming : Link → Link
+incoming Link.Match = Link.NewOnly
+incoming Link.LocalOnly = Link.Ambiguous
+incoming link = link
+
+abbrev pub conflict : Link → Link
+conflict Link.Match = Link.Fork
+conflict Link.NewOnly = Link.Fork
+conflict Link.LocalOnly = Link.Ambiguous
+conflict link = link
+
+abbrev pub connected : Link → Bool
+connected Link.Separate = false
+connected Link.Ambiguous = false
+connected _ = true
+
+abbrev pub Points : Type 0
+Points = List CheckPoint
+
+abbrev pub Entry : Type 0
+Entry = CheckPoint × ℕ
+
+abbrev pub peek : Points → ℕ → Option Entry
+peek xs i = cond (ltb i (length xs)) (elim (get_elem? xs i) [
+  | none ↦ none
+  | some p ↦ some (p, i + 1)
+]) none
+
+abbrev pub start : Scan
+start = record { i = 0; j = 0; link = Link.Separate; forked = false; points = [] }
+
+-- Any earlier conflict displaces omitted checkpoints, even across
+-- matching heights. The connection check alone resets at a match.
+abbrev pub take_old : Scan → Entry → Scan
+take_old s a = record {
+    i = a.1; j = s.j; link = local s.link; forked = s.forked;
+    points = cond s.forked s.points (s.points ++ [ a.0 ]);
+}
+
+abbrev pub take_new : Scan → Entry → Scan
+take_new s b = record {
+    i = s.i; j = b.1; link = incoming s.link; forked = s.forked;
+    points = s.points ++ [ b.0 ];
+}
+
+abbrev pub replay : CheckPoint → CheckPoint → CheckPoint
+replay a b = elim b.header [ none ↦ a | some _ ↦ b ]
+
+abbrev pub overlap : Scan → Entry → Entry → Scan
+overlap s a b = cond (same_hash a.0.block.hash b.0.block.hash)
+    (record { i = a.1; j = b.1; link = Link.Match; forked = s.forked;
+              points = s.points ++ [ replay a.0 b.0 ] })
+    (record { i = a.1; j = b.1; link = conflict s.link; forked = true;
+              points = s.points ++ [ b.0 ] })
+
+abbrev pub step : Scan → Option Entry → Option Entry → Scan
+step s none none = s
+step s (some a) none = take_old s a
+step s none (some b) = take_new s b
+step s (some a) (some b) =
+    cond (ltb a.0.block.height b.0.block.height) (take_old s a)
+    (cond (ltb b.0.block.height a.0.block.height) (take_new s b) (overlap s a b))
+
+unfoldable pub sweep : ℕ → Points → Points → Scan → Scan
+sweep zero _ _ s = s
+sweep (suc n) old update s =
+    sweep n old update (step s (peek old s.i) (peek update s.j))
+
+abbrev pub merge : Points → Points → Option Points
+merge old update =
+    let part = sweep (length old) old update start in
+    let done = sweep (length update) old update part in
+    cond (connected done.link) (some done.points) none

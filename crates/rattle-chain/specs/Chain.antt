@@ -1,0 +1,77 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.core.specs.Lemmas.Text.Pattern use same_bytes
+from Rattle.core.specs.Traits.Cmp use is_eq, list_eq, nat_cmp
+from Rattle.rattle_bitcoin.specs.Header use hash
+from Rattle.rattle_bitcoin.types use identifiers-BlockHash as BlockHash
+from Rattle.rattle_chain.types use BlockId, CheckPoint, LocalChain
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length, replicate
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub same_hash : BlockHash → BlockHash → Bool
+same_hash a b = list_eq (λ x y. is_eq (nat_cmp x y)) a.bytes b.bytes
+
+abbrev pub bare : BlockId → CheckPoint
+bare block = record { block = block; header = none }
+
+abbrev pub root : BlockHash → BlockId
+root genesis = record { height = 0; hash = genesis }
+
+abbrev pub start : BlockHash → LocalChain
+start genesis = record { genesis = genesis; points = [ bare (root genesis) ] }
+
+abbrev pub tip : LocalChain → BlockId
+tip c = elim (get_elem? c.points (length c.points - 1)) [
+  | none ↦ root c.genesis
+  | some p ↦ p.block
+]
+
+abbrev pub lookup : List CheckPoint → ℕ → Option CheckPoint
+lookup [] _ = none
+lookup (p ∷ rest) h = cond (eqb p.block.height h) (some p) (lookup rest h)
+
+abbrev pub add : List CheckPoint → BlockId → List CheckPoint
+add acc block = acc ++ [ bare block ]
+
+abbrev pub plain : List BlockId → List CheckPoint
+plain = foldl add []
+
+abbrev pub higher : Option BlockId → BlockId → Bool
+higher none _ = true
+higher (some prev) block = ltb prev.height block.height
+
+abbrev pub ordered : Option BlockId → List CheckPoint → Bool
+ordered _ [] = true
+ordered prev (p ∷ rest) = higher prev p.block && ordered (some p.block) rest
+
+-- A stored header must have an immediate parent in the chain. No
+-- ancestry is inferred between two sparse hash-only checkpoints.
+abbrev pub linked : Option BlockId → CheckPoint → Bool
+linked prev p = elim p.header [
+  | none ↦ true
+  | some h ↦ same_hash (record { bytes = hash h }) p.block.hash &&
+      elim prev [
+        | none ↦ same_hash h.previous_block_hash (record { bytes = replicate 32 0 })
+        | some parent ↦ ltb 0 p.block.height && eqb parent.height (p.block.height - 1)
+            && same_hash h.previous_block_hash parent.hash
+      ]
+]
+
+abbrev pub follows : BlockHash → Option BlockId → CheckPoint → Bool
+follows anchor prev p = (elim prev [
+  | none ↦ eqb p.block.height 0 && same_hash p.block.hash anchor
+  | some parent ↦ ltb parent.height p.block.height
+]) && linked prev p
+
+abbrev pub walk : BlockHash → Option BlockId → List CheckPoint → Bool
+walk _ _ [] = true
+walk anchor prev (p ∷ rest) = follows anchor prev p && walk anchor (some p.block) rest
+
+abbrev pub valid : LocalChain → Bool
+valid c = ltb 0 (length c.points) && walk c.genesis none c.points
+
+pub anchored : (genesis : BlockHash) → valid (start genesis) ≡ true
+anchored genesis = ap (λ b. (b && true) && true) ((same_bytes genesis.bytes genesis.bytes).1 refl)

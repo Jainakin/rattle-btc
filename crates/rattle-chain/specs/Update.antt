@@ -1,0 +1,52 @@
+from Prim.Native.Nat use ℕ, ◌-◌
+from Rattle.rattle_bitcoin.specs.Header use hash
+from Rattle.rattle_bitcoin.types use header-BlockHeader as BlockHeader
+use Rattle.rattle_chain.specs.Chain as chain
+from Rattle.rattle_chain.specs.Merge use merge
+from Rattle.rattle_chain.types use BlockId, CheckPoint, LocalChain
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub Accepted : LocalChain → Option LocalChain → Type 0
+Accepted _ none = Unit {0}
+Accepted old (some c) = (c.genesis ≡ old.genesis) × (chain.valid c ≡ true)
+
+abbrev pub apply : LocalChain → List CheckPoint → Option LocalChain
+apply old update = cond (ltb 0 (length update) && chain.ordered none update)
+    (elim (merge old.points update) [
+      | none ↦ none
+      | some points ↦
+          let c : LocalChain = record { genesis = old.genesis; points = points } in
+          cond (chain.valid c) (some c) none
+    ]) none
+
+abbrev pub block : ℕ → BlockHeader → CheckPoint
+block height h = record {
+    block = record { height = height; hash = record { bytes = hash h } };
+    header = some h
+}
+
+abbrev pub parent : ℕ → BlockHeader → BlockId
+parent height h = record { height = height - 1; hash = h.previous_block_hash }
+
+abbrev pub direct : ℕ → BlockHeader → List CheckPoint
+direct height h = cond (eqb height 0) [ block height h ]
+    [ chain.bare (parent height h), block height h ]
+
+abbrev pub agrees : BlockId → BlockId → Bool
+agrees a b = eqb a.height b.height && chain.same_hash a.hash b.hash
+
+abbrev pub connect : LocalChain → ℕ → BlockHeader → BlockId → Option LocalChain
+connect old height h anchor =
+    let current = block height h in
+    let prev = parent height h in
+    let usual = apply old (direct height h) in
+    cond (agrees anchor current.block) usual
+      (cond (eqb height 0) none
+        (cond (agrees anchor prev) usual
+          (cond (ltb anchor.height prev.height)
+            (apply old [ chain.bare anchor, chain.bare prev, current ]) none)))
