@@ -2,7 +2,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod Variants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.rattle_chain.crate.needs {𝓁} as needs
-from std.List use [], append-nil, append_assoc, ◌∷◌
+from std.List use [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
 
 pub variants-duplicate-returns : needs.variants-duplicate-returns-goal
 variants-duplicate-returns g it =
@@ -10,7 +11,15 @@ variants-duplicate-returns g it =
 
 pub variants-outputs-loop-item-preserved : needs.variants-outputs-loop-item-preserved-goal
 variants-outputs-loop-item-preserved it =
-    grind_qf (append_assoc it.loop-item.out [ it.in-Some.field-0.now ] it.borrow-next.new)
+    let old = it.loop-item.out in
+    let head = it.in-Some.field-0.now in
+    let rest = it.borrow-next.new in
+    let copied : it.borrow-push.new ≡ old ++ [ head ] = grind in
+    let yielded : it.loop-item.item-iterator ≡ head ∷ rest = grind in
+    ap (λ front. front ++ rest) copied
+      ∙ append_assoc old [ head ] rest
+      ∙ ap (λ tail. old ++ tail) (sym yielded)
+      ∙ it.loop-item.invariant
 
 pub variants-outputs-returns : needs.variants-outputs-returns-goal
 variants-outputs-returns it = grind (append-nil)

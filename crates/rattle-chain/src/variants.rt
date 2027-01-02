@@ -103,12 +103,18 @@ fn inputs(left: &[TxIn], right: &[TxIn]) -> Option<Vec<TxIn>>
     Some(out)
 }
 
+fn copy_output(item: &TxOut) -> TxOut
+    ensures { result ≡ item.now }
+{
+    TxOut { value: item.value, script_pubkey: item.script_pubkey.as_slice().to_vec() }
+}
+
 fn outputs(items: &[TxOut]) -> Vec<TxOut>
     ensures { result ≡ items.now }
 {
     let mut out = Vec::new();
     for item in items {
-        out.push(TxOut { value: item.value, script_pubkey: item.script_pubkey.as_slice().to_vec() });
+        out.push(copy_output(item));
     }
     out
 }
