@@ -20,7 +20,7 @@ fn parents(g: &TxGraph, prior: &[Txid], inputs: &[TxIn]) -> bool
 {
     for input in inputs {
         let point = input.previous_output;
-        if !point.is_null() && g.get_tx(point.txid()).is_some() && contains(prior, point.txid()) {
+        if !point.is_null() && g.get_tx(point.txid()).is_some() && !contains(prior, point.txid()) {
             return false;
         }
     }
@@ -44,6 +44,12 @@ fn layer(g: &TxGraph, prior: &[Txid], ids: &[Txid]) -> Vec<Txid>
     out
 }
 
+fn append(out: &mut Vec<Txid>, next: &[Txid])
+    ensures { out.new ≡ model.append out.old next.now }
+{
+    out.extend_from_slice(next);
+}
+
 fn rounds(count: usize, g: &TxGraph, ids: &[Txid]) -> Vec<Txid>
     ensures { result ≡ model.rounds count (bodies g.now.entries) ids.now [] }
 {
@@ -51,12 +57,9 @@ fn rounds(count: usize, g: &TxGraph, ids: &[Txid]) -> Vec<Txid>
     let mut left = count;
     while left > 0 {
         let next = layer(g, prior.as_slice(), ids);
-        if next.is_empty() {
-            left = 0;
-        } else {
-            prior.extend_from_slice(next.as_slice());
-            left -= 1;
-        }
+        if next.is_empty() { return prior; }
+        append(&mut prior, next.as_slice());
+        left -= 1;
     }
     prior
 }

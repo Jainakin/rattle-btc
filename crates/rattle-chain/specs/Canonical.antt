@@ -41,12 +41,15 @@ emit table prior out id = cond (not (contains prior id) && ready table prior id)
 abbrev pub layer : Bodies → Ids → Ids → Ids
 layer table prior = foldl (emit table prior) []
 
+abbrev pub append : Ids → Ids → Ids
+append prior next = prior ++ next
+
 -- Every productive round consumes at least one ID. Freeze the prefix
 -- while collecting a level, so children cannot jump into their parents' level.
 unfoldable pub rounds : ℕ → Bodies → Ids → Ids → Ids
 rounds zero _ _ prior = prior
 rounds (suc n) table ids prior = let next = layer table prior ids in
-    cond (ltb 0 (length next)) (rounds n table ids (prior ++ next)) prior
+    cond (ltb 0 (length next)) (rounds n table ids (append prior next)) prior
 
 abbrev pub complete : Ids → Positions → Bool
 complete _ [] = true

@@ -6,6 +6,13 @@ use Rattle.rattle_chain.crate.needs {𝓁} as needs
 from Rattle.rattle_chain.specs.Canonical use rounds
 from std.Path use ◌≡◌
 
+pub canonical-rounds-returns-then-is_empty : needs.canonical-rounds-returns-then-is_empty-goal
+unfolding rounds
+canonical-rounds-returns-then-is_empty it =
+    let now = it.loop-left in
+    let left : now.left ≡ suc (now.left - 1) = omega only it.loop-left-test.is in
+    let before = rw left at now.invariant in grind_qf
+
 pub canonical-rounds-loop-left-preserved : needs.canonical-rounds-loop-left-preserved-goal
 unfolding rounds
 canonical-rounds-loop-left-preserved it =
