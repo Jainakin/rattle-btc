@@ -6,7 +6,11 @@ from Rattle.core.specs.Lemmas.Traits.Cmp use text_total
 use Rattle.rattle_chain.crate.needs {𝓁} as needs
 use Rattle.rattle_chain.specs.Graph as model
 from Rattle.std.specs.Lemmas.Ordered use lookup-inserted
+from native.List use get_elem?-eq-none
 from std.Path use ◌≡◌
+
+pub graph-impl-TxGraph-get_txout-returns : needs.graph-impl-TxGraph-get_txout-returns-goal
+graph-impl-TxGraph-get_txout-returns it = grind (get_elem?-eq-none)
 
 pub graph-same_body-returns : needs.graph-same_body-returns-goal
 graph-same_body-returns it = grind_qf (same_bytes it.args.left.now it.args.right.now)

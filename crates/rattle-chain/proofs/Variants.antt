@@ -2,14 +2,15 @@ from RattleGenerated.Prelude use ThisTarget
 mod Variants {𝓁} ⦃this_target : ThisTarget⦄ where
 
 use Rattle.rattle_chain.crate.needs {𝓁} as needs
-from std.List use append-nil, append_assoc
+from std.List use [], append-nil, append_assoc, ◌∷◌
 
 pub variants-duplicate-returns : needs.variants-duplicate-returns-goal
 variants-duplicate-returns g it =
     g.T-Clone-exact (Unit {𝓁}) it.args.item.now it.clone.result it.clone.ensures.value
 
 pub variants-outputs-loop-item-preserved : needs.variants-outputs-loop-item-preserved-goal
-variants-outputs-loop-item-preserved it = grind (append_assoc)
+variants-outputs-loop-item-preserved it =
+    grind_qf (append_assoc it.loop-item.out [ it.in-Some.field-0.now ] it.borrow-next.new)
 
 pub variants-outputs-returns : needs.variants-outputs-returns-goal
 variants-outputs-returns it = grind (append-nil)

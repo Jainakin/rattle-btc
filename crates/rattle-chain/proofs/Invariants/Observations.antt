@@ -8,20 +8,20 @@ from std.Path use ◌≡◌
 
 abbrev pub observations-insert_id : given.observations-insert_id-given
 observations-insert_id = record {
-    loop-current = λ now. model.scan model.id_order model.keep now.item now.pending now.out now.current-iterator
-        ≡ model.insert_id now.item now.items.now;
+    loop-current! = λ now. model.scan model.id_order model.keep now.item! now.pending! now.out! now.current!-iterator
+        ≡ model.insert_id now.item! now.items!.now;
 }
 
 abbrev pub observations-add_anchor : given.observations-add_anchor-given
 observations-add_anchor = record {
-    loop-current = λ now. model.scan model.anchor_order model.keep now.item now.pending now.out now.current-iterator
-        ≡ model.add_anchor now.item now.items.now;
+    loop-current! = λ now. model.scan model.anchor_order model.keep now.item! now.pending! now.out! now.current!-iterator
+        ≡ model.add_anchor now.item! now.items!.now;
 }
 
 abbrev pub observations-add_time : given.observations-add_time-given
 observations-add_time = record {
-    loop-current = λ now. model.scan model.observed_order model.span now.item now.pending now.out now.current-iterator
-        ≡ model.add_time now.item now.items.now;
+    loop-current! = λ now. model.scan model.observed_order model.span now.item! now.pending! now.out! now.current!-iterator
+        ≡ model.add_time now.item! now.items!.now;
 }
 
 abbrev pub observations-impl-TxGraph-anchors : given.observations-impl-TxGraph-anchors-given

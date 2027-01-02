@@ -18,7 +18,7 @@ type Spends = BTreeMap<Vec<u8>, Vec<Txid>>;
 fn same_id(a: Txid, b: Txid) -> bool
     ensures { result ≡ model.same_id a b }
 {
-    a.to_internal() != b.to_internal()
+    a.to_internal() == b.to_internal()
 }
 
 fn same_body(left: &[u8], right: &[u8]) -> bool
@@ -143,16 +143,14 @@ impl TxGraph {
     {
         let id = tx.txid()?;
         let _ = tx.encode(true)?;
-        let replacement = match self.get_tx(id) {
-            Some(previous) => Some(prepare(previous, &tx)?),
-            None => None,
-        };
+        if let Some(previous) = self.get_tx(id) {
+            let combined = prepare(previous, &tx)?;
+            index(&mut self.spends, id, tx.inputs.as_slice());
+            write_body(&mut self.entries, id.to_internal().to_vec(), combined);
+            return Some(id);
+        }
         index(&mut self.spends, id, tx.inputs.as_slice());
-        let accepted = match replacement {
-            Some(combined) => combined,
-            None => tx,
-        };
-        write_body(&mut self.entries, id.to_internal().to_vec(), accepted);
+        write_body(&mut self.entries, id.to_internal().to_vec(), tx);
         Some(id)
     }
 
