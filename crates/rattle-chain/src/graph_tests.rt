@@ -29,7 +29,7 @@ fn outpoints_survive_late_parents_and_competing_spends() -> u8 {
     let first = OutPoint::new(id, 0);
     let absent = OutPoint::new(id, 1);
     let Some(a) = graph.insert_tx(spending(first, 1)) else { return 2; };
-    if graph.get_txout(first).is_some() || graph.outspends(first).as_slice() != &[a] { return 3; }
+    if graph.get_txout(first).is_some() || graph.outspends(first) != &[a] { return 3; }
     if graph.insert_tx(parent) != Some(id) || graph.insert_tx(spending(first, 1)) != Some(a) {
         return 4;
     }

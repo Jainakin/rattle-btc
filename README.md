@@ -512,6 +512,30 @@ A successful update returns a new chain. Rejection leaves the original
 available. See [M5.T01](tasks/M5.T01.md) and the
 [BDK comparison](docs/bdk-chain.md).
 
+## TxGraph
+
+Use [`TxGraph::new()`](crates/rattle-chain/src/graph.rt) to collect
+transactions and observations. `insert_tx` returns the non-witness txid.
+`get_tx` retrieves the full transaction and `get_txout` resolves an
+outpoint against its outputs. Input edges are available even if the
+parent transaction arrives later. Coinbase null outpoints add no edges.
+
+`outspends` lists all known spenders in internal txid byte order.
+`direct_conflicts` pairs each input index with its competing spenders,
+excluding the queried transaction itself. For example, two transactions
+that spend the same two outputs conflict at both input indices. A child
+of a competitor appears only if it also directly spends a queried output.
+
+Call `insert_seen_at` and `insert_anchor` in either order, even before
+the body arrives. `seen` returns the earliest and latest sightings.
+`anchors` retains competing confirmations. Check their block IDs against
+the chosen chain before treating any as active.
+
+The graph indexes evidence. Callers must validate transactions and
+select the chain. For same-txid witness updates and the limits of the
+order proofs, see [M5.T02](tasks/M5.T02.md) and the
+[BDK comparison](docs/bdk-chain.md#transaction-graph).
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of
