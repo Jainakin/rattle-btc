@@ -548,7 +548,9 @@ unspent total must also fit Bitcoin's money range.
 It omits missing outputs and losing branches. `unspent()` excludes
 every selected spend, including spends outside the watch list. After
 a block disconnects, a spend that returns to the mempool still consumes
-its input. Call `contains_tx` to check which transactions won.
+its input. Call `contains_tx` to check which transactions won. A pending
+spend can select a [coinbase parent without an anchor](docs/bdk-chain.md#pending-spend-before-a-coinbase-anchor).
+Its outputs stay out of the balance until confirmation.
 
 `balance()` separates mature confirmed outputs, immature coinbases,
 trusted pending outputs and untrusted pending outputs. A coinbase

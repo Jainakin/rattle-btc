@@ -304,6 +304,42 @@ fn correction_below_a_hash_only_agreement() {
 }
 
 #[test]
+fn correction_cannot_remove_the_parent_of_a_stored_header() {
+    let g = genesis_block(Network::Regtest).header;
+    let replacement = child(g, 42);
+    let parent = child(child(replacement, 2), 3);
+    let tip = child(parent, 4);
+    let zero = id(0, g);
+    let one_a = id(1, child(g, 1));
+    let one_b = id(1, replacement);
+    let three = id(3, parent);
+    let four = id(4, tip);
+    let initial = [zero, one_a, three, four];
+    let correction = [one_b, four];
+
+    // With only IDs, BDK drops height 3 and keeps the agreement at 4.
+    let mut ids = Sequence::new(g);
+    assert!(ids.update(&initial));
+    assert!(ids.update(&correction));
+    let blocks: Vec<_> = ids
+        .chain
+        .iter_checkpoints()
+        .map(|cp| cp.block_id())
+        .collect();
+    assert_eq!(blocks, [four, one_b, zero]);
+    ids.compare();
+
+    // Header 4 requires its parent. Reject atomically, then retry with 3.
+    let mut s = Sequence::new(g);
+    assert!(s.update(&initial));
+    assert!(s.header(4, tip, None));
+    s.encode_update(&correction);
+    s.record(false);
+    assert!(s.update(&[one_b, three, four]));
+    s.compare();
+}
+
+#[test]
 fn stored_header_contradictions() {
     let g = genesis_block(Network::Regtest).header;
     let a = child(g, 1);

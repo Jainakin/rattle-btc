@@ -1,20 +1,23 @@
 use super::{Conflict, TxGraph};
 use rattle_bitcoin::{AbsoluteLockTime, Amount, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version};
 
-fn spending(point: OutPoint, time: u32) -> Transaction {
-    let input = TxIn {
+fn input(point: OutPoint) -> TxIn {
+    TxIn {
         previous_output: point,
         script_sig: Vec::new(),
         sequence: Sequence::from_consensus(u32::MAX),
         witness: Vec::new(),
-    };
+    }
+}
+
+fn spending(point: OutPoint, time: u32) -> Transaction {
     let output = TxOut {
         value: Amount::from_sat(7).unwrap(),
         script_pubkey: Vec::from([0x51]),
     };
     Transaction {
         version: Version::from_consensus(2),
-        inputs: Vec::from([input]),
+        inputs: Vec::from([input(point)]),
         outputs: Vec::from([output]),
         lock_time: AbsoluteLockTime::from_consensus(time),
     }
@@ -58,5 +61,37 @@ fn reject_unencodable_body_without_losing_observations() -> u8 {
     if graph.insert_tx(tx).is_some() || !graph.outspends(point).is_empty() { return 1; }
     let Some(seen) = graph.seen(id) else { return 2; };
     if seen.first != 7 || seen.last != 7 { return 3; }
+    0
+}
+
+#[test]
+fn oversized_witness_merge_preserves_first_transaction_and_outspends() -> u8 {
+    let parent = Txid::from_internal([3; 32]);
+    let left = OutPoint::new(parent, 0);
+    let right = OutPoint::new(parent, 1);
+    let mut body = spending(left, 0);
+    body.inputs.push(input(right));
+    let Some(id) = body.txid() else { return 1; };
+
+    // 102 stripped bytes, marker and flag, two stack counts and a
+    // five-byte length per item put the merged transaction at 4,000,116 bytes.
+    for order in 0..2 {
+        let mut a = body.clone();
+        let mut b = body.clone();
+        if a.inputs.len() != 2 || b.inputs.len() != 2 { return 2; }
+        a.inputs[0].witness.push(Vec::<u8>::zeroed(2_000_000));
+        b.inputs[1].witness.push(Vec::<u8>::zeroed(2_000_000));
+        let (first, second) = if order == 0 { (a, b) } else { (b, a) };
+        let Some(bytes) = first.encode(true) else { return 3; };
+        if bytes.len() != 2_000_111 || second.txid() != Some(id) { return 4; }
+
+        let mut graph = TxGraph::new();
+        if graph.insert_tx(first) != Some(id) { return 5; }
+        if graph.outspends(left) != &[id] || graph.outspends(right) != &[id] { return 6; }
+        if graph.insert_tx(second).is_some() { return 7; }
+        let Some(stored) = graph.get_tx(id) else { return 8; };
+        if stored.encode(true) != Some(bytes) { return 9; }
+        if graph.outspends(left) != &[id] || graph.outspends(right) != &[id] { return 10; }
+    }
     0
 }

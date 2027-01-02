@@ -70,6 +70,59 @@ fn mature_coinbase_and_pending_spender() -> u8 {
     0
 }
 
+fn amounts(view: &crate::OutputSet) -> [u64; 4] {
+    let b = view.balance();
+    [
+        b.immature.to_sat(), b.trusted_pending.to_sat(),
+        b.untrusted_pending.to_sat(), b.confirmed.to_sat(),
+    ]
+}
+
+#[test]
+fn pending_spend_selects_its_parent_before_coinbase_credit() -> u8 {
+    let root = block(0, 0);
+    let tip = block(100, 1);
+    let mined = block(1, 1);
+    let base = LocalChain::from_genesis_hash(root.hash);
+    let Some(sparse) = base.apply_update(&[root, tip]) else { return 1; };
+    let mut graph = TxGraph::new();
+    let null = OutPoint::new(Txid::from_internal([0; 32]), u32::MAX);
+    let mut reward = payment(null, Amount::from_sat(40).unwrap(), 1);
+    reward.outputs.push(TxOut {
+        value: Amount::from_sat(60).unwrap(), script_pubkey: Vec::from([0x51]),
+    });
+    let Some(parent) = graph.insert_tx(reward) else { return 2; };
+    let spent = OutPoint::new(parent, 0);
+    let other = OutPoint::new(parent, 1);
+    let spend = payment(spent, Amount::from_sat(39).unwrap(), 2);
+    let Some(child) = graph.insert_tx(spend) else { return 3; };
+    graph.insert_seen_at(child, 1);
+    let change = OutPoint::new(child, 0);
+    let keys = [
+        Watch { outpoint: change, trusted: true },
+        Watch { outpoint: other, trusted: false },
+        Watch { outpoint: spent, trusted: false },
+    ];
+    let Some(before) = graph.track(&sparse, &keys) else { return 4; };
+    let visible = before.outputs();
+    if !before.contains_tx(parent) || !before.contains_tx(child)
+        || amounts(&before) != [0, 39, 0, 0] || visible.len() != 1
+        || visible[0].outpoint != change || visible[0].category != Category::TrustedPending
+    { return 5; }
+
+    let Some(chain) = sparse.apply_update(&[root, mined, tip]) else { return 6; };
+    graph.insert_anchor(parent, Confirmation { block: mined, time: 1 });
+    let Some(after) = graph.track(&chain, &keys) else { return 7; };
+    let rows = after.outputs();
+    if !after.contains_tx(parent) || !after.contains_tx(child)
+        || amounts(&after) != [0, 39, 0, 60] || rows.len() != 3
+        || rows[0] != visible[0] || rows[1].outpoint != other
+        || rows[1].category != Category::Confirmed || rows[1].spent_by.is_some()
+        || rows[2].outpoint != spent || rows[2].spent_by != Some(child)
+    { return 8; }
+    0
+}
+
 #[test]
 fn branch_switch_restores_the_other_outpoint() -> u8 {
     let initial = block(0, 1);

@@ -97,6 +97,33 @@ Rattle input errors. The [Core test](../tests/regtest/utxo.py) checks
 spendability at 99 and 100 confirmations and queries the UTXO set
 with mempool spends included. The wallet decides which change to trust.
 
+### Pending spend before a coinbase anchor
+
+A wallet sees a pending transaction that spends 40 sat from a
+two-output coinbase. The other output pays 60 sat. The wallet trusts
+the pending transaction's 39 sat output. It knows the genesis block
+and the tip at height 100, but has no confirmation for the coinbase.
+
+Both graphs select the parent through its child. BDK 0.23.4 gives the
+parent the child's [unconfirmed position][position]. It includes both
+coinbase rows and counts the unspent 60 sat as untrusted pending.
+Rattle's `contains_tx` also returns true for the parent, but
+[`track` requires coinbase confirmation](../crates/rattle-chain/src/balance.rt).
+Only the child's output appears. This describes incomplete wallet
+evidence. The coinbase itself never enters the mempool.
+
+| Evidence at tip 100 | Implementation | Immature | Trusted pending | Untrusted pending | Confirmed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Missing anchor | BDK | 0 | 39 | 60 | 0 |
+| Missing anchor | Rattle | 0 | 39 | 0 | 0 |
+| Active height-1 anchor | Both | 0 | 39 | 0 | 60 |
+
+All amounts are satoshis. At 100 confirmations the coinbase is mature
+for the next block. The pending spend still consumes the 40 sat output.
+The [differential test](../differential/tests/utxo.rs) compares the full
+watch list after confirmation. The [Rattle test](../crates/rattle-chain/src/utxo_tests.rt)
+checks selection, spender and balance in both states.
+
 ## Reorganizations
 
 M5.T04 uses the existing BDK pin. A local block journal has a specific
