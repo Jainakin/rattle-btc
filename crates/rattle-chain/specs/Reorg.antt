@@ -99,5 +99,5 @@ round_trip old next final height h txs ok applied undone =
     let last = at_pushed prior saved _ size in
     let rest = before_pushed prior [ saved ] _ size in
     let restored : rollback next (edit.block height h).block ≡ some old =
-        grind only (applied.0, applied.1.0, lengths, last, rest) in
+        grind only (applied.0, applied.1, lengths, last, rest) in
     grind_qf only (restored, undone)

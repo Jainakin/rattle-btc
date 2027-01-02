@@ -97,6 +97,40 @@ Rattle input errors. The [Core test](../tests/regtest/utxo.py) checks
 spendability at 99 and 100 confirmations and queries the UTXO set
 with mempool spends included. The wallet decides which change to trust.
 
+## Reorganizations
+
+M5.T04 uses the existing BDK pin. A local block journal has a specific
+rollback boundary. It keeps the observations present at that boundary
+and removes evidence introduced only in the disconnected suffix.
+Changing only the active checkpoint in a graph with stale anchors has
+different semantics.
+
+The [differential test](../differential/tests/reorg.rs) extends a BDK
+`LocalChain` and calls [`disconnect_from`][disconnect] for a matching
+journaled tip. It rebuilds the graph from base observations and surviving
+blocks at every snapshot. Compare the full checkpoint sequence, ordered
+txids, watched rows, selected spenders, UTXOs and balances. Reject wrong
+parents and mismatched rollback requests at the journal boundary.
+
+BDK's [ordered iterator][levels] emits one dependency level at a time.
+Within each level, [chain position][ordering] puts confirmed transactions
+first. Compare active anchors by height and time. At equal anchors a
+transitive confirmation sorts by the confirming descendant's internal
+txid before direct confirmations. Pending transactions use their own
+first sighting and the selecting transaction's last sighting. An absent
+time sorts after every present time. Break remaining ties by ascending
+[internal txid][tie].
+
+The [Core regtest](../tests/regtest/reorg.py) compares the journal with
+`gettxout` using `include_mempool=false`. After invalidation the chain
+has the funding output again. Core also returns the first spend to the
+mempool. Check that distinction separately, mine a higher-fee replacement
+and reconsider the longer original branch.
+
+[disconnect]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/local_chain.rs#L309-L340
+[levels]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/canonical_iter.rs#L361-L523
+[ordering]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/chain_data.rs#L95-L155
+[tie]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L258-L265
 [select]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/canonical_iter.rs#L90-L264
 [position]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L1018-L1088
 [tracked]: https://github.com/bitcoindevkit/bdk/blob/5dc6e959379982a1661e8f57c3ee7af334627ca5/crates/chain/src/tx_graph.rs#L1153-L1210

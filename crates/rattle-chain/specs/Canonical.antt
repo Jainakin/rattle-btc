@@ -105,7 +105,7 @@ pub parent_first : (g : TxGraph) (c : LocalChain) (left right : Ids) (id : Txid)
     → is_some (bodies g.entries input.previous_output.txid.bytes) ≡ true
     → contains left input.previous_output.txid ≡ true
 parent_first g c left right id tx before after input ok body split normal known =
-    let available = (unique_selected g c left right id ok).1.1 in
+    let available = (unique_selected g c left right id ok).2 in
     input_at (bodies g.entries) left before after input
         (grind_qf only (available, body, split)) normal known
 

@@ -7,7 +7,7 @@ from Rattle.rattle_chain.specs.Priority use first_confirmation
 from Rattle.rattle_chain.types use
     CheckPoint, LocalChain, Position, Seen, TxGraph, observations-Anchor as Anchor,
     observations-Observation as Observation, ties-Key as Key, ties-Rank as Rank
-from std.List use List, [], foldl, ◌++◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
