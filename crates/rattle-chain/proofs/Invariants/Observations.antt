@@ -1,0 +1,35 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Observations {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Observations as model
+from std.List use foldl
+from std.Path use ◌≡◌
+
+abbrev pub observations-insert_id : given.observations-insert_id-given
+observations-insert_id = record {
+    loop-current = λ now. model.scan model.id_order model.keep now.item now.pending now.out now.current-iterator
+        ≡ model.insert_id now.item now.items.now;
+}
+
+abbrev pub observations-add_anchor : given.observations-add_anchor-given
+observations-add_anchor = record {
+    loop-current = λ now. model.scan model.anchor_order model.keep now.item now.pending now.out now.current-iterator
+        ≡ model.add_anchor now.item now.items.now;
+}
+
+abbrev pub observations-add_time : given.observations-add_time-given
+observations-add_time = record {
+    loop-current = λ now. model.scan model.observed_order model.span now.item now.pending now.out now.current-iterator
+        ≡ model.add_time now.item now.items.now;
+}
+
+abbrev pub observations-impl-TxGraph-anchors : given.observations-impl-TxGraph-anchors-given
+observations-impl-TxGraph-anchors = record {
+    loop-a = λ now. foldl (model.collect now.id) now.out now.a-iterator ≡ model.anchors now.self.now.anchors now.id;
+}
+
+abbrev pub observations-impl-TxGraph-seen : given.observations-impl-TxGraph-seen-given
+observations-impl-TxGraph-seen = record {
+    loop-x = λ now. model.seen now.id now.x-iterator ≡ model.seen now.id now.self.now.times;
+}

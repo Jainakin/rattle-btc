@@ -1,0 +1,179 @@
+//! Transaction observations are independent of chain selection.
+//! A stored transaction owns its outputs, so an outpoint needs only
+//! one map lookup and a checked vout. The reverse index owns spender IDs.
+
+use crate::{Conflict, TxGraph, observations, variants};
+use rattle_bitcoin::{OutPoint, Transaction, TxIn, TxOut, Txid};
+use std::collections::BTreeMap;
+
+ghost { use Rattle.rattle_chain.specs.Graph as model };
+ghost { use Rattle.rattle_bitcoin.specs.Outpoint as point };
+ghost { use Rattle.rattle_bitcoin.specs.Transaction as wire };
+ghost { use Rattle.std.specs.Collections.BTree as tree };
+ghost { from std.List use foldl };
+
+type Bodies = BTreeMap<Vec<u8>, Transaction>;
+type Spends = BTreeMap<Vec<u8>, Vec<Txid>>;
+
+fn same_id(a: Txid, b: Txid) -> bool
+    ensures { result ≡ model.same_id a b }
+{
+    a.to_internal() != b.to_internal()
+}
+
+fn same_body(left: &[u8], right: &[u8]) -> bool
+    ensures { result ≡ true → left.now ≡ right.now }
+{
+    left == right
+}
+
+// Do not infer equality of transaction bodies from equality of digests.
+// A combined witness can also cross the M1 transaction byte bound.
+fn prepare(previous: &Transaction, tx: &Transaction) -> Option<Transaction>
+    ensures {
+        elim result [
+          | Some t ↦ (model.candidate (Some previous.now) tx.now ≡ Some t)
+              × (wire.serialize t false ≡ wire.serialize tx.now false)
+          | None ↦ ⊤
+        ]
+    }
+{
+    let body = tx.encode(false)?;
+    if !same_body(previous.encode(false)?.as_slice(), body.as_slice()) { return None; }
+    let combined = variants::combine(previous, tx)?;
+    if !same_body(combined.encode(false)?.as_slice(), body.as_slice()) { return None; }
+    let _ = combined.encode(true)?;
+    Some(combined)
+}
+
+fn write_body(map: &mut Bodies, key: Vec<u8>, tx: Transaction)
+    ensures { model.bodies map.new ≡ model.replace (model.bodies map.old) key tx }
+{
+    let _ = map.insert(key, tx);
+}
+
+fn read_spends<'a>(map: &'a Spends, key: &[u8]) -> &'a [Txid]
+    ensures { result.now ≡ model.spenders map.now key.now }
+{
+    match map.get(key) {
+        Some(ids) => ids.as_slice(),
+        None => &[],
+    }
+}
+
+fn publish(map: &mut Spends, key: Vec<u8>, ids: Vec<Txid>)
+    ensures { model.spenders map.new ≡ model.publish (model.spenders map.old) key ids }
+{
+    let _ = map.insert(key, ids);
+}
+
+fn write_spends(map: &mut Spends, key: Vec<u8>, id: Txid)
+    ensures { model.spenders map.new ≡ model.link (model.spenders map.old) key id }
+{
+    let ids = observations::insert_id(id, read_spends(map, key.as_slice()));
+    publish(map, key, ids);
+}
+
+fn index(map: &mut Spends, id: Txid, inputs: &[TxIn])
+    ensures { model.spenders map.new ≡ model.index (model.spenders map.old) id inputs.now }
+{
+    for input in inputs {
+        let prev = input.previous_output;
+        if !prev.is_null() {
+            write_spends(map, prev.encode().to_vec(), id);
+        }
+    }
+}
+
+fn append(mut out: Vec<Conflict>, vin: usize, id: Txid, spenders: &[Txid]) -> Vec<Conflict>
+    ensures { result ≡ foldl (model.except id vin) out spenders.now }
+{
+    for other in spenders {
+        if !same_id(id, *other) {
+            out.push(Conflict { vin, txid: *other });
+        }
+    }
+    out
+}
+
+impl TxGraph {
+    pub fn new() -> Self
+        ensures {
+            (tree.entries result.entries ≡ []) × (tree.entries result.spends ≡ [])
+              × (result.times ≡ []) × (result.anchors ≡ [])
+        }
+    {
+        Self {
+            entries: BTreeMap::new(), spends: BTreeMap::new(),
+            times: Vec::new(), anchors: Vec::new(),
+        }
+    }
+
+    pub fn get_tx(&self, id: Txid) -> Option<&Transaction>
+        ensures { tree.seen result ≡ model.bodies self.now.entries id.bytes }
+    {
+        self.entries.get(id.to_internal().as_slice())
+    }
+
+    pub fn get_txout(&self, outpoint: OutPoint) -> Option<&TxOut>
+        ensures { tree.seen result ≡ model.output (model.bodies self.now.entries) outpoint }
+    {
+        self.get_tx(outpoint.txid())?.outputs.as_slice().get(outpoint.vout() as usize)
+    }
+
+    /// Every known spender in internal txid order, including conflicts.
+    pub fn outspends(&self, outpoint: OutPoint) -> &[Txid]
+        ensures { result.now ≡ model.spenders self.now.spends (point.encode outpoint) }
+    {
+        read_spends(&self.spends, &outpoint.encode())
+    }
+
+    /// Publish the body and all non-null input edges together. A witness
+    /// update keeps the same txid, so its edges are idempotent.
+    pub fn insert_tx(&mut self, tx: Transaction) -> Option<Txid>
+        ensures metadata { (self.new.times ≡ self.old.times) × (self.new.anchors ≡ self.old.anchors) }
+        ensures atomic {
+            elim result [
+              | None ↦ self.new ≡ self.old
+              | Some id ↦ (id ≡ model.body_id tx)
+                  × model.Stored (model.bodies self.old.entries) (model.bodies self.new.entries) id tx
+                  × (model.spenders self.new.spends ≡ model.index (model.spenders self.old.spends) id tx.inputs)
+            ]
+        }
+    {
+        let id = tx.txid()?;
+        let _ = tx.encode(true)?;
+        let replacement = match self.get_tx(id) {
+            Some(previous) => Some(prepare(previous, &tx)?),
+            None => None,
+        };
+        index(&mut self.spends, id, tx.inputs.as_slice());
+        let accepted = match replacement {
+            Some(combined) => combined,
+            None => tx,
+        };
+        write_body(&mut self.entries, id.to_internal().to_vec(), accepted);
+        Some(id)
+    }
+
+    /// One result per shared input and competing transaction. Descendants
+    /// of those competitors are outside a direct conflict query.
+    pub fn direct_conflicts(&self, tx: &Transaction) -> Option<Vec<Conflict>>
+        ensures {
+            elim result [
+              | Some hits ↦ hits ≡ model.conflicts (model.spenders self.now.spends)
+                  (model.body_id tx.now) tx.now.inputs 0 []
+              | None ↦ ⊤
+            ]
+        }
+    {
+        let id = tx.txid()?;
+        let mut out = Vec::new();
+        let mut vin = 0usize;
+        for input in tx.inputs.as_slice() {
+            out = append(out, vin, id, self.outspends(input.previous_output));
+            vin = vin.checked_add(1)?;
+        }
+        Some(out)
+    }
+}

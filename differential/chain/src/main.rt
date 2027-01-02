@@ -1,5 +1,8 @@
 //! C, genesis hash, then a sequence of ID updates or header connections.
 //! Each reply records acceptance and the entire chain in ascending order.
+//! G accepts transaction graph updates and replies only to queries.
+mod graph;
+
 use std::io::{self, Read};
 use rattle_bitcoin::{BlockHash, BlockHeader};
 use rattle_chain::{BlockId, LocalChain};
@@ -15,7 +18,8 @@ fn read_id(input: &[u8]) -> Option<(BlockId, &[u8])> {
 
 fn check(input: &[u8]) -> Option<Vec<u8>> {
     let (tag, rest) = input.split_first()?;
-    if *tag != b'C' { return None; }
+    if *tag == b'G' { return graph::check(rest); }
+    if *tag != b'C' || input.len() > 65_536 { return None; }
     let (genesis, mut rest) = rest.split_first_chunk::<32>()?;
     let mut chain = LocalChain::from_genesis_hash(BlockHash::from_internal(*genesis));
     let mut out = Vec::new();
@@ -77,8 +81,8 @@ fn check(input: &[u8]) -> Option<Vec<u8>> {
 #[unconfined]
 fn main() -> u8 {
     let mut input = Vec::new();
-    if io::stdin().take(65_537).read_to_end(&mut input).is_err() { return 1; }
-    if input.len() > 65_536 { return 2; }
+    if io::stdin().take(16_777_217).read_to_end(&mut input).is_err() { return 1; }
+    if input.len() > graph::LIMIT { return 2; }
     let Some(out) = check(input.as_slice()) else { return 2; };
     match io::write_all(1, out.as_slice()) {
         Ok(()) => 0,

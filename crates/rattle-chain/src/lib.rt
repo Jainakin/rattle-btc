@@ -5,6 +5,13 @@
 //! difficulty and network rules before supplying those checkpoints.
 
 mod merge;
+mod graph;
+mod observations;
+mod variants;
+
+use observations::{Anchor, Observation};
+use rattle_bitcoin::{Transaction, Txid};
+use std::collections::BTreeMap;
 
 use rattle_bitcoin::{BlockHash, BlockHeader};
 
@@ -203,5 +210,37 @@ impl LocalChain {
     }
 }
 
+/// An observation that a transaction was mined in a particular block.
+/// Membership of that block in a LocalChain is a separate question.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Confirmation {
+    pub block: BlockId,
+    pub time: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Seen {
+    pub first: u64,
+    pub last: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Conflict {
+    pub vin: usize,
+    pub txid: Txid,
+}
+
+/// Index by internal txid bytes and by the full 36-byte outpoint.
+/// Keep every candidate, including spends of unknown parents.
+#[derive(Drop)]
+pub struct TxGraph {
+    entries: BTreeMap<Vec<u8>, Transaction>,
+    spends: BTreeMap<Vec<u8>, Vec<Txid>>,
+    times: Vec<Observation>,
+    anchors: Vec<Anchor>,
+}
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod graph_tests;

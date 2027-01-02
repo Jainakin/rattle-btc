@@ -1,0 +1,187 @@
+//! Confirmation evidence and local sighting times can precede the transaction.
+use crate::{Confirmation, Seen, TxGraph};
+use rattle_bitcoin::Txid;
+use std::cmp::Ordering;
+
+ghost { use Rattle.rattle_chain.specs.Observations as model };
+
+#[derive(Clone, Copy)]
+pub(crate) struct Anchor {
+    id: Txid,
+    value: Confirmation,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Observation {
+    id: Txid,
+    value: Seen,
+}
+
+fn id_order(x: Txid, y: Txid) -> Ordering
+    ensures { result ≡ model.id_order x y }
+{
+    x.to_internal().as_slice().cmp(&y.to_internal().as_slice())
+}
+
+fn anchor_order(x: Anchor, y: Anchor) -> Ordering
+    ensures { result ≡ model.anchor_order x y }
+{
+    let a = x.value.block;
+    let b = y.value.block;
+    let hash = a.hash.to_internal().as_slice().cmp(&b.hash.to_internal().as_slice());
+    id_order(x.id, y.id).then(a.height.cmp(&b.height).then(hash.then(x.value.time.cmp(&y.value.time))))
+}
+
+fn observed_order(x: Observation, y: Observation) -> Ordering
+    ensures { result ≡ model.observed_order x y }
+{
+    id_order(x.id, y.id)
+}
+
+fn keep<T: Copy>(item: T, _old: T) -> T
+    ensures { result ≡ item }
+{
+    item
+}
+
+fn span(x: Observation, y: Observation) -> Observation
+    ensures { result ≡ model.span x y }
+{
+    let a = x.value;
+    let b = y.value;
+    let first = if a.first < b.first { a.first } else { b.first };
+    let last = if b.last < a.last { a.last } else { b.last };
+    Observation { id: x.id, value: Seen { first, last } }
+}
+
+// The first equal key absorbs the update. Every later entry is unchanged.
+macro_rules! sorted_insert {
+    ($name:ident, $ty:ident, $compare:ident, $tie:ident, $model:path) => {
+        pub(crate) fn $name(item: $ty, items: &[$ty]) -> Vec<$ty>
+            ensures { result ≡ $model item items.now }
+        {
+            let mut out = Vec::new();
+            let mut pending = true;
+            for current in items {
+                if pending {
+                    match $compare(item, *current) {
+                        Ordering::Less => {
+                            out.push(item);
+                            pending = false;
+                        }
+                        Ordering::Equal => {
+                            out.push($tie(item, *current));
+                            pending = false;
+                            continue;
+                        }
+                        Ordering::Greater => {}
+                    }
+                }
+                out.push(*current);
+            }
+            if pending { out.push(item); }
+            out
+        }
+    };
+}
+
+sorted_insert!(insert_id, Txid, id_order, keep, specs::Observations::insert_id);
+sorted_insert!(add_anchor, Anchor, anchor_order, keep, specs::Observations::add_anchor);
+sorted_insert!(add_time, Observation, observed_order, span, specs::Observations::add_time);
+
+impl TxGraph {
+    /// Record each distinct block and confirmation time once.
+    pub fn insert_anchor(&mut self, id: Txid, anchor: Confirmation)
+        ensures exact { self.new.anchors ≡ model.anchored self.old.anchors id anchor }
+        ensures preserved {
+            (self.new.entries ≡ self.old.entries) × (self.new.spends ≡ self.old.spends)
+                × (self.new.times ≡ self.old.times)
+        }
+    {
+        let next = add_anchor(Anchor { id, value: anchor }, self.anchors.as_slice());
+        self.anchors = next;
+    }
+
+    /// Return evidence ordered by height, internal block hash bytes and time.
+    pub fn anchors(&self, id: Txid) -> Vec<Confirmation>
+        ensures { result ≡ model.anchors self.now.anchors id }
+    {
+        let mut out = Vec::new();
+        for a in self.anchors.as_slice() {
+            if id_order(id, a.id).is_eq() { out.push(a.value); }
+        }
+        out
+    }
+
+    /// Retain the earliest and latest direct sightings, including time zero.
+    pub fn insert_seen_at(&mut self, id: Txid, time: u64)
+        ensures exact { self.new.times ≡ model.observed self.old.times id time }
+        ensures preserved {
+            (self.new.entries ≡ self.old.entries) × (self.new.spends ≡ self.old.spends)
+                × (self.new.anchors ≡ self.old.anchors)
+        }
+    {
+        let item = Observation { id, value: Seen { first: time, last: time } };
+        let next = add_time(item, self.times.as_slice());
+        self.times = next;
+    }
+
+    pub fn seen(&self, id: Txid) -> Option<Seen>
+        ensures { result ≡ model.seen id self.now.times }
+    {
+        for x in self.times.as_slice() {
+            if id_order(id, x.id).is_eq() { return Some(x.value); }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{BlockId, Confirmation, Seen, TxGraph};
+    use rattle_bitcoin::{BlockHash, Txid};
+
+    #[test]
+    fn sightings_include_zero_and_the_largest_timestamp() -> u8 {
+        let a = Txid::from_internal([1; 32]);
+        let b = Txid::from_internal([2; 32]);
+        let mut g = TxGraph::new();
+        if g.seen(a).is_some() { return 1; }
+        g.insert_seen_at(b, 4);
+        g.insert_seen_at(a, 0);
+        if g.seen(a) != Some(Seen { first: 0, last: 0 }) { return 2; }
+        g.insert_seen_at(a, u64::MAX);
+        g.insert_seen_at(a, 5);
+        g.insert_seen_at(b, 1);
+        g.insert_seen_at(b, 1);
+        if g.seen(a) != Some(Seen { first: 0, last: u64::MAX }) { return 3; }
+        if g.seen(b) != Some(Seen { first: 1, last: 4 }) { return 4; }
+        0
+    }
+
+    #[test]
+    fn competing_anchors_sort_by_height_internal_hash_then_time() -> u8 {
+        let a = Txid::from_internal([0; 32]);
+        let b = Txid::from_internal([1; 32]);
+        let mut bytes = [0u8; 32];
+        bytes[31] = 2;
+        let hash = BlockHash::from_internal(bytes);
+        let fork = BlockHash::from_internal([1; 32]);
+        let low = Confirmation { block: BlockId { height: 3, hash: fork }, time: 9 };
+        let first = Confirmation { block: BlockId { height: 4, hash }, time: 0 };
+        let second = Confirmation { block: first.block, time: 1 };
+        let other = Confirmation { block: BlockId { height: 4, hash: fork }, time: 0 };
+        let mut g = TxGraph::new();
+        if !g.anchors(a).is_empty() { return 1; }
+        g.insert_anchor(a, other);
+        g.insert_anchor(b, other);
+        g.insert_anchor(a, second);
+        g.insert_anchor(a, low);
+        g.insert_anchor(a, first);
+        g.insert_anchor(a, second);
+        g.insert_seen_at(a, 9);
+        if g.anchors(a).as_slice() != &[low, first, second, other] { return 2; }
+        if g.anchors(b).as_slice() != &[other] || g.seen(b).is_some() { return 3; }
+        0
+    }
+}

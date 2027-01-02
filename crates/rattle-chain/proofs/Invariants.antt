@@ -1,4 +1,10 @@
 pub mod Chain
 pub mod Merge
+pub mod Observations
+pub mod Variants
+pub mod Graph
 pub from Chain use *
 pub from Merge use *
+pub from Observations use *
+pub from Variants use *
+pub from Graph use *
