@@ -25,13 +25,14 @@ and [Trezor notice](vectors/hd/TREZOR-LICENSE).
 
 Each library target sets its own visibility because
 [Rattle's macros default to public](https://github.com/anthropics/rattle/blob/3237c1496bb7566637d2bacf51c67d8c984d4e56/rattle/bazel/rules.bzl#L390-L406).
-Only BDK can import Chain from another package. BDK and
+BDK and [`//differential/chain`](differential/chain/BUILD.bazel) import
+`rattle_chain`. BDK and
 [`//differential/miniscript`](differential/miniscript/BUILD.bazel) import
 `rattle_miniscript`. BDK and
 [`//differential/psbt`](differential/psbt/BUILD.bazel) import `rattle_psbt`
 directly. BDK, [`//differential/fees`](differential/fees/BUILD.bazel)
 and [`//differential/coinselect`](differential/coinselect/BUILD.bazel)
-can import `rattle_coinselect`. The selection and Miniscript
+can import `rattle_coinselect`. The selection, Miniscript and Chain
 binaries also use `rattle_bitcoin`.
 BDK itself is private. The generated public source file groups do not
 provide library targets.
@@ -487,6 +488,29 @@ concrete public keys for the letters in these examples.
 Derivation checks script structure, context and B roots. As with the
 fragment parser, callers must assess spending policy, resource limits
 and key availability separately. See [M4.T04](tasks/M4.T04.md).
+
+## LocalChain
+
+Start [`LocalChain`](crates/rattle-chain/src/lib.rt) with
+`from_genesis_hash`. Each checkpoint has a height, a block hash in
+internal byte order and an optional header. `checkpoints()` returns
+them in ascending order. `get(height)` returns `None` at unknown
+heights, including gaps below `tip()`.
+
+Pass a nonempty, strictly increasing slice of block IDs to `apply_update`.
+The update must share a checkpoint with the chain. If both tips extend
+above their highest agreement, the update must replace the first local
+checkpoint above it. For example, given heights 0, 2 and 5, an update
+that agrees at 0 and offers only a new 3 leaves height 2 unresolved.
+Including a replacement for 2 resolves the fork and drops the old 5.
+
+`apply_header(height, header)` supplies the immediate parent ID too.
+`apply_header_connected_to` can add an earlier checkpoint across a gap.
+The caller chooses the chain and vouches for sparse history, network
+rules and work. Stored headers must match their ID and immediate parent.
+A successful update returns a new chain. Rejection leaves the original
+available. See [M5.T01](tasks/M5.T01.md) and the
+[BDK comparison](docs/bdk-chain.md).
 
 ## Proof limits
 

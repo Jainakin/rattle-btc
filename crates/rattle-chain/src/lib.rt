@@ -32,7 +32,7 @@ pub struct LocalChain {
 fn same_hash(a: BlockHash, b: BlockHash) -> bool
     ensures { result ≡ model.same_hash a b }
 {
-    a.to_internal() != b.to_internal()
+    a.to_internal() == b.to_internal()
 }
 
 fn bare(block: BlockId) -> CheckPoint

@@ -248,6 +248,47 @@ fn max_height_and_shorter_replacement() {
 }
 
 #[test]
+fn generated_sparse_connections() {
+    // For each local subset of heights 2..4, enumerate all updates on
+    // 1..4 (absent, matching or conflicting) with and without genesis.
+    let g = genesis_block(Network::Regtest).header;
+    let zero = id(0, g);
+    let checkpoint = |height: u8, tag| BlockId {
+        height: height.into(),
+        hash: BlockHash::from_byte_array([tag; 32]),
+    };
+    for mask in 0..8 {
+        let mut local = vec![zero, checkpoint(1, 1)];
+        for h in 2..=4 {
+            if mask & (1 << (h - 2)) != 0 {
+                local.push(checkpoint(h, h));
+            }
+        }
+        let mut s = Sequence::new(g);
+        for code in 0..162 {
+            // A fresh height 1 invalidates the entire previous suffix.
+            assert!(s.update(&[zero, checkpoint(1, 99)]));
+            assert!(s.update(&local));
+            let mut update = Vec::new();
+            if code % 2 != 0 {
+                update.push(zero);
+            }
+            let mut digits = code / 2;
+            for h in 1..=4 {
+                match digits % 3 {
+                    1 => update.push(checkpoint(h, h)),
+                    2 => update.push(checkpoint(h, h + 10)),
+                    _ => {}
+                }
+                digits /= 3;
+            }
+            s.update(&update);
+        }
+        s.compare();
+    }
+}
+
+#[test]
 fn correction_below_a_hash_only_agreement() {
     // BDK's test_local_chain.rs permits correcting an earlier, unverified ID.
     let g = genesis_block(Network::Regtest).header;
