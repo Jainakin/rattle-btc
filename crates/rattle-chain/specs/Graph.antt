@@ -14,7 +14,7 @@ from native.List use get_elem?
 from std.Bool use Bool, cond, false, true, ◌&&◌
 from std.List use List, [], foldl, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 abbrev pub same_id : Txid → Txid → Bool
 same_id a b = list_eq (λ x y. is_eq (nat_cmp x y)) a.bytes b.bytes
@@ -148,6 +148,12 @@ index_replay s x (a ∷ tail) =
     let once = index_replay (edge x s a) x tail in
     grind_qf only (move, same, once)
 
+-- Recover the stored value only under the successful-write premise.
+written : (old next : Bodies) (key : Txid) (tx : Tx)
+    → Stored old next key tx → next ≡ replace old key.bytes
+        (elim (candidate (old key.bytes) tx) [ none ↦ tx | some t ↦ t ])
+written old next key tx ok = grind_qf only ok
+
 -- A successful insert publishes one body and a whole input list. For
 -- two different IDs, changing either one's witnesses cannot influence
 -- which variant is selected for the other.
@@ -160,6 +166,15 @@ independent_updates base a b ab ba s x y u v different first second xy yx =
         grind_qf only (different, (text_eq-eq y.bytes x.bytes).0, (text_eq-eq x.bytes x.bytes).1 refl) in
     let stays_a : a y.bytes ≡ base y.bytes = grind_qf only (first, reverse) in
     let stays_b : b x.bytes ≡ base x.bytes = grind_qf only (second, different) in
-    let bodies_equal : ab ≡ ba =
-        grind only (first, second, xy, yx, stays_a, stays_b, different, independent base x.bytes y.bytes) in
-    (bodies_equal, index_commutes s x y u.inputs v.inputs)
+    let left = elim (candidate (base x.bytes) u) [ none ↦ u | some t ↦ t ] in
+    let right = elim (candidate (base y.bytes) v) [ none ↦ v | some t ↦ t ] in
+    let left_last : ba ≡ replace b x.bytes left =
+        grind_qf only (written b ba x u yx, stays_b) in
+    let right_last : ab ≡ replace a y.bytes right =
+        grind_qf only (written a ab y v xy, stays_a) in
+    let together = right_last
+          ∙ ap (λ table. replace table y.bytes right) (written base a x u first)
+          ∙ independent base x.bytes y.bytes left right different
+          ∙ sym (ap (λ table. replace table x.bytes left) (written base b y v second))
+          ∙ sym left_last in
+    (together, index_commutes s x y u.inputs v.inputs)
