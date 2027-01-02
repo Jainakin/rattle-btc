@@ -188,8 +188,14 @@ fn pending_spend_before_coinbase_anchor() {
         let totals: Vec<_> = amounts.into_iter().flat_map(u64::to_le_bytes).collect();
         assert_eq!(snapshot[snapshot.len() - 32..], totals);
     };
-    s.snapshot(&watched);
-    check(&s.snapshots[0], 3, [0, 39, 60, 0]);
+    // BDK projects both parent rows through the pending spender. Rattle
+    // selects the parent but requires confirmation for its coinbase outputs.
+    let bdk = chain::snapshot(&s.chain, &s.graph, &watched);
+    check(&bdk, 3, [0, 39, 60, 0]);
+    let child_only = chain::snapshot(&s.chain, &s.graph, &watched[..1]);
+    check(&child_only, 1, [0, 39, 0, 0]);
+    query(&mut s.request, &watched);
+    s.snapshots.push(child_only);
 
     s.update(&[genesis(), mined, tip]);
     s.observe(Anchor(coinbase.compute_txid(), mined));
