@@ -47,7 +47,10 @@ fn prepare(previous: &Transaction, tx: &Transaction) -> Option<Transaction>
 }
 
 fn write_body(map: &mut Bodies, key: Vec<u8>, tx: Transaction)
-    ensures { model.bodies map.new ≡ model.replace (model.bodies map.old) key tx }
+    ensures {
+        (model.bodies map.new ≡ model.replace (model.bodies map.old) key tx)
+        × (length map.new ≡ length map.old + model.growth (model.bodies map.old key))
+    }
 {
     let _ = map.insert(key, tx);
 }
@@ -138,6 +141,8 @@ impl TxGraph {
               | Some id ↦ (id ≡ model.body_id tx)
                   × model.Stored (model.bodies self.old.entries) (model.bodies self.new.entries) id tx
                   × (model.spenders self.new.spends ≡ model.index (model.spenders self.old.spends) id tx.inputs)
+                  × (length self.new.entries ≡ length self.old.entries
+                      + model.growth (model.bodies self.old.entries id.bytes))
             ]
         }
     {

@@ -1,0 +1,12 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Reorg {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Reorg as model
+from std.Path use ◌≡◌
+
+abbrev pub reorg-stage : given.reorg-stage-given
+reorg-stage = record {
+    loop-tx = λ now. model.stage (model.index now.draft) now.anchor now.tx-iterator
+        ≡ model.stage (model.index now.args.draft) now.anchor now.txs.now;
+}

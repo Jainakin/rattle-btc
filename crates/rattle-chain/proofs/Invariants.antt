@@ -7,6 +7,9 @@ pub mod Balance
 pub mod Priority
 pub mod Active
 pub mod Utxo
+pub mod Ties
+pub mod Canonical
+pub mod Reorg
 pub from Chain use *
 pub from Merge use *
 pub from Observations use *
@@ -16,3 +19,6 @@ pub from Balance use *
 pub from Priority use *
 pub from Active use *
 pub from Utxo use *
+pub from Ties use *
+pub from Canonical use *
+pub from Reorg use *

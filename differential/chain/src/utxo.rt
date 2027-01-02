@@ -4,7 +4,7 @@ use crate::graph::{number, write};
 use rattle_bitcoin::{BlockHash, OutPoint};
 use rattle_chain::{Category, LocalChain, OutputSet, TxGraph, Watch};
 
-fn read_watches(n: u32, input: &[u8]) -> Option<(Vec<Watch>, &[u8])> {
+pub(crate) fn read_watches(n: u32, input: &[u8]) -> Option<(Vec<Watch>, &[u8])> {
     if n > u32::try_from(input.len() / 37).ok()? { return None; }
     let mut rest = input;
     let mut watched = Vec::new();
@@ -18,7 +18,7 @@ fn read_watches(n: u32, input: &[u8]) -> Option<(Vec<Watch>, &[u8])> {
     Some((watched, rest))
 }
 
-fn snapshot(out: &mut Vec<u8>, set: &OutputSet) -> Option<()> {
+pub(crate) fn snapshot(out: &mut Vec<u8>, set: &OutputSet) -> Option<()> {
     let outputs = set.outputs();
     number(out, outputs.len())?;
     for output in outputs {

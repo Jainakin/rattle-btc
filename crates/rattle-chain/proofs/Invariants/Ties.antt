@@ -1,0 +1,26 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Ties {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+from Rattle.rattle_chain.specs.Observations use keep, scan
+use Rattle.rattle_chain.specs.Ties as model
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub observations-insert_rank : given.observations-insert_rank-given
+observations-insert_rank = record {
+    loop-current! = λ now. scan model.compare keep now.item! now.pending! now.out! now.current!-iterator
+        ≡ model.insert_rank now.item! now.items!.now;
+}
+
+abbrev pub ties-ranked : given.ties-ranked-given
+ties-ranked = record {
+    loop-p = λ now. let e = model.evidence now.g.now now.c.now in
+        foldl (model.add e) now.out now.p-iterator ≡ model.ranked e now.chosen.now;
+}
+
+abbrev pub ties-ordered : given.ties-ordered-given
+ties-ordered = record {
+    loop-r = λ now. foldl model.append now.out now.r-iterator
+        ≡ model.ordered now.g.now now.c.now now.chosen.now;
+}

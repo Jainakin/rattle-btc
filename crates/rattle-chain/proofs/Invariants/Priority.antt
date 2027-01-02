@@ -7,10 +7,10 @@ use Rattle.rattle_chain.specs.Priority as model
 from std.List use [], foldl
 from std.Path use ◌≡◌
 
-abbrev pub priority-first_active : given.priority-first_active-given
-priority-first_active = record {
-    loop-a = λ now. model.first_active now.chain.now.points now.a-iterator
-        ≡ model.first_active now.chain.now.points now.anchors.now;
+abbrev pub priority-first_confirmation : given.priority-first_confirmation-given
+priority-first_confirmation = record {
+    loop-a = λ now. model.first_confirmation now.chain.now.points now.a-iterator
+        ≡ model.first_confirmation now.chain.now.points now.anchors.now;
 }
 
 abbrev pub observations-insert_seed : given.observations-insert_seed-given

@@ -557,6 +557,32 @@ block can spend it. `trusted_spendable()` adds confirmed and trusted
 pending amounts. Check scripts and timelocks before spending.
 See the [selection rules and limits](docs/bdk-chain.md#watched-outputs).
 
+## Reorganizations
+
+Start [`Reorg::new(chain, graph)`](crates/rattle-chain/src/reorg.rt)
+at a tip you plan to keep. Pass the next height, validated header and
+relevant transactions to `apply_block`. Supply an empty slice for a block
+with no relevant transactions. The caller chooses the branch and checks
+block validity, including transaction commitments.
+
+To switch branches, call `rollback(expected_tip)` once per disconnected
+block, then apply the replacements in height order. A wrong parent,
+height, failed insert or stale rollback request leaves the journal
+unchanged. You cannot roll back past the starting point. Each step saves
+the previous chain and graph in memory. Limit the number and size of
+snapshots you retain.
+
+Read the current indexes with `chain()` and `graph()`. A rollback removes
+spends first learned in the undone block and restores earlier sightings,
+conflicts and witnesses. Call `track` again to see which outputs are free.
+A spender already present in the base graph may still win as pending.
+
+[`graph.canonical(&chain)`](crates/rattle-chain/src/canonical.rt) returns
+selected txids in parent-first levels. Parents with missing bodies are
+external. A local dependency that cannot be resolved returns `None`.
+See [BDK ordering and branch comparisons](docs/bdk-chain.md#reorganizations)
+and the [proof scope](tasks/M5.T04.md).
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

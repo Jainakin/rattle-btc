@@ -26,15 +26,15 @@ active-rival = record {
 abbrev pub active-extend : given.active-extend-given
 active-extend = record {
     loop-input = λ now. let step = model.extend (model.source now.g.now now.c.now)
-        now.fixed.now now.height now.own in
+        now.fixed.now now.root now.own in
         step now.pending now.input-iterator ≡ step now.args.pending now.inputs.now;
 }
 
 abbrev pub active-scan : given.active-scan-given
 active-scan = record {
     loop-left = λ now. let s = model.source now.g.now now.c.now in
-        model.scan now.left s now.fixed.now now.root.height now.i now.pending
-        ≡ model.scan now.args.count s now.fixed.now now.root.height 0 [ now.root ];
+        model.scan now.left s now.fixed.now now.root now.i now.pending
+        ≡ model.scan now.args.count s now.fixed.now now.root 0 [ now.root ];
     loop-left-measure = λ now. now.left;
 }
 

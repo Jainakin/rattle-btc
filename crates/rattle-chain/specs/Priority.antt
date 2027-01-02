@@ -22,10 +22,16 @@ active points a = elim (lookup points a.block.height) [
   | some p ↦ same_hash p.block.hash a.block.hash
 ]
 
+abbrev pub first_confirmation : List CheckPoint → List Confirmation → Option Confirmation
+first_confirmation _ [] = none
+first_confirmation points (a ∷ rest) =
+    cond (active points a) (some a) (first_confirmation points rest)
+
 abbrev pub first_active : List CheckPoint → List Confirmation → Option ℕ
-first_active _ [] = none
-first_active points (a ∷ rest) =
-    cond (active points a) (some a.block.height) (first_active points rest)
+first_active points xs = elim (first_confirmation points xs) [
+  | none ↦ none
+  | some a ↦ some a.block.height
+]
 
 abbrev pub confirmed : TxGraph → LocalChain → Txid → Option ℕ
 confirmed g c id = first_active c.points (anchors g.anchors id)
@@ -43,13 +49,13 @@ abbrev pub classify : Txid → Bool → Option ℕ → Option ℕ → Option See
 classify id reward height top sighting = elim height [
   | some h ↦ elim top [
       | none ↦ none
-      | some n ↦ some (record { position = record { id = id; height = some h }; tier = 0; score = n })
+      | some n ↦ some (record { position = record { id = id; root = id; height = some h }; tier = 0; score = n })
     ]
   | none ↦ cond reward none (elim sighting [
-      | some time ↦ some (record { position = record { id = id; height = none }; tier = 1; score = time.last })
+      | some time ↦ some (record { position = record { id = id; root = id; height = none }; tier = 1; score = time.last })
       | none ↦ elim top [
           | none ↦ none
-          | some n ↦ some (record { position = record { id = id; height = none }; tier = 2; score = n })
+          | some n ↦ some (record { position = record { id = id; root = id; height = none }; tier = 2; score = n })
         ]
     ])
 ]

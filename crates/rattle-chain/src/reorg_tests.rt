@@ -1,0 +1,121 @@
+use crate::{BlockId, Category, Confirmation, LocalChain, Reorg, TxGraph, Watch};
+use rattle_bitcoin::{
+    AbsoluteLockTime, Amount, BlockHash, BlockHeader, OutPoint, Sequence, Transaction,
+    TxIn, TxOut, Txid, Version,
+};
+
+fn header(parent: BlockHash, nonce: u32) -> BlockHeader {
+    BlockHeader {
+        version: 1, previous_block_hash: parent, merkle_root: [0; 32],
+        time: 100, bits: 0, nonce,
+    }
+}
+
+fn tx(prev: OutPoint, value: Amount, tag: u32) -> Transaction {
+    Transaction {
+        version: Version::from_consensus(2),
+        inputs: Vec::from([TxIn {
+            previous_output: prev, script_sig: Vec::new(),
+            sequence: Sequence::from_consensus(u32::MAX), witness: Vec::new(),
+        }]),
+        outputs: Vec::from([TxOut { value, script_pubkey: Vec::from([0x51]) }]),
+        lock_time: AbsoluteLockTime::from_consensus(tag),
+    }
+}
+
+fn external() -> OutPoint {
+    OutPoint::new(Txid::from_internal([7; 32]), 1)
+}
+
+#[test]
+fn wrong_tip_and_partial_block_fail_without_history() -> u8 {
+    let zero = BlockHash::from_internal([0; 32]);
+    let chain = LocalChain::from_genesis_hash(zero);
+    let base = chain.tip();
+    let mut state = Reorg::new(chain, TxGraph::new());
+    let h = header(zero, 1);
+    let wrong = header(BlockHash::from_internal([1; 32]), 2);
+    if state.rollback(base) || state.apply_block(0, h, &[]) || state.apply_block(2, h, &[])
+        || state.apply_block(1, wrong, &[])
+    { return 1; }
+    let one = Amount::from_sat(1).unwrap();
+    let valid = tx(external(), one, 10);
+    let Some(id) = valid.txid() else { return 2; };
+    let mut invalid = tx(external(), one, 11);
+    invalid.inputs = Vec::new();
+    if state.apply_block(1, h, &[valid, invalid]) || state.chain().tip() != base
+        || state.graph().get_tx(id).is_some() || !state.graph().anchors(id).is_empty()
+        || !state.graph().outspends(external()).is_empty() || state.rollback(base)
+    { return 3; }
+    if !state.apply_block(1, h, &[]) { return 4; }
+    let tip = state.chain().tip();
+    if state.rollback(base) || state.rollback(BlockId { height: 1, hash: wrong.block_hash() })
+        || state.chain().tip() != tip || !state.rollback(tip) || state.chain().tip() != base
+    { return 5; }
+    0
+}
+
+#[test]
+fn undo_restores_the_spent_output_before_replacement() -> u8 {
+    let zero = BlockHash::from_internal([1; 32]);
+    let chain = LocalChain::from_genesis_hash(zero);
+    let mut graph = TxGraph::new();
+    let parent = tx(external(), Amount::from_sat(20).unwrap(), 1);
+    let Some(id) = graph.insert_tx(parent) else { return 1; };
+    graph.insert_anchor(id, Confirmation { block: chain.tip(), time: 0 });
+    let coin = Watch { outpoint: OutPoint::new(id, 0), trusted: false };
+    let left = tx(coin.outpoint, Amount::from_sat(17).unwrap(), 2);
+    let right = tx(coin.outpoint, Amount::from_sat(16).unwrap(), 3);
+    let Some(a) = left.txid() else { return 2; };
+    let Some(b) = right.txid() else { return 3; };
+    let mut state = Reorg::new(chain, graph);
+    let first = header(zero, 2);
+    let second = header(zero, 3);
+    if !state.apply_block(1, first, &[left]) { return 4; }
+    let tip = state.chain().tip();
+    if !state.apply_block(2, header(tip.hash, 4), &[]) || state.rollback(tip) { return 5; }
+    let high = state.chain().tip();
+    if !state.rollback(high) || state.chain().tip() != tip { return 6; }
+    let Some(spent) = state.graph().track(state.chain(), &[coin]) else { return 7; };
+    if !spent.unspent().is_empty() || !spent.contains_tx(a) || !state.rollback(tip) { return 8; }
+    let Some(back) = state.graph().track(state.chain(), &[coin]) else { return 9; };
+    if back.unspent().len() != 1 || back.balance().confirmed.to_sat() != 20
+        || state.graph().get_tx(a).is_some() || !state.graph().outspends(coin.outpoint).is_empty()
+    { return 10; }
+    if !state.apply_block(1, second, &[right]) { return 11; }
+    let Some(order) = state.graph().canonical(state.chain()) else { return 12; };
+    if order.as_slice() != &[id, b] { return 13; }
+    0
+}
+
+#[test]
+fn preexisting_observations_survive_confirmation_and_rollback() -> u8 {
+    let zero = BlockHash::from_internal([0; 32]);
+    let chain = LocalChain::from_genesis_hash(zero);
+    let mut graph = TxGraph::new();
+    let value = Amount::from_sat(10).unwrap();
+    let Some(a) = graph.insert_tx(tx(external(), value, 1)) else { return 1; };
+    let Some(b) = graph.insert_tx(tx(external(), value, 2)) else { return 2; };
+    graph.insert_seen_at(a, 10);
+    graph.insert_seen_at(b, 11);
+    let mut state = Reorg::new(chain, graph);
+    let watch = Watch { outpoint: OutPoint::new(b, 0), trusted: true };
+    let mut mined = tx(external(), value, 1);
+    if mined.inputs.is_empty() { return 9; }
+    mined.inputs[0].witness.push(Vec::from([1]));
+    if !state.apply_block(1, header(zero, 1), &[mined]) { return 3; }
+    let Some(updated) = state.graph().get_tx(a) else { return 9; };
+    if updated.inputs.is_empty() || updated.inputs[0].witness.len() != 1 { return 10; }
+    let Some(order) = state.graph().canonical(state.chain()) else { return 4; };
+    let tip = state.chain().tip();
+    if order.as_slice() != &[a] || !state.rollback(tip) { return 5; }
+    let Some(after) = state.graph().track(state.chain(), &[watch]) else { return 6; };
+    let Some(item) = after.outputs().first() else { return 7; };
+    let Some(restored) = state.graph().get_tx(a) else { return 11; };
+    if restored.inputs.is_empty() || !restored.inputs[0].witness.is_empty() { return 12; }
+    if !after.contains_tx(b) || after.contains_tx(a) || item.category != Category::TrustedPending
+        || !state.graph().anchors(a).is_empty()
+        || state.graph().outspends(external()).len() != 2
+    { return 8; }
+    0
+}

@@ -1,0 +1,103 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.core.specs.Lemmas.Lists use at_pushed, before_pushed
+from Rattle.rattle_bitcoin.specs.Transaction use Tx
+from Rattle.rattle_bitcoin.types use header-BlockHeader as BlockHeader
+from Rattle.rattle_chain.specs.Chain use tip
+use Rattle.rattle_chain.specs.Graph as graph
+from Rattle.rattle_chain.specs.Observations use anchored
+use Rattle.rattle_chain.specs.Update as edit
+from Rattle.rattle_chain.types use
+    BlockId, Confirmation, LocalChain, TxGraph, observations-Anchor as Anchor,
+    observations-Observation as Observation, reorg-Reorg as State
+from native.Bool use ltb
+from native.List use get_elem?, length, lengths, take
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub start : LocalChain → TxGraph → State
+start c g = record { current = record { chain = c; graph = g }; history = [] }
+
+-- Inserts are specified by their effect on every lookup. Rollback below
+-- restores the actual maps, even when a witness update replaced a body.
+pub record Index : Type 0 where
+    pub bodies : graph.Bodies
+    pub spends : graph.Edges
+    pub times : List Observation
+    pub anchors : List Anchor
+    pub count : ℕ
+
+abbrev pub index : TxGraph → Index
+index g = record {
+    bodies = graph.bodies g.entries; spends = graph.spenders g.spends;
+    times = g.times; anchors = g.anchors; count = length g.entries
+}
+
+abbrev pub install : Index → Confirmation → Tx → Tx → Index
+install old anchor tx body =
+    let id = graph.body_id tx in
+    record {
+        bodies = graph.replace old.bodies id.bytes body;
+        spends = graph.index old.spends id tx.inputs;
+        times = old.times;
+        anchors = anchored old.anchors id anchor;
+        count = old.count + graph.growth (old.bodies id.bytes)
+    }
+
+abbrev pub write : Index → Confirmation → Tx → Option Index
+write old anchor tx =
+    let id = graph.body_id tx in
+    elim (graph.candidate (old.bodies id.bytes) tx) [
+      | none ↦ none
+      | some body ↦ some (install old anchor tx body)
+    ]
+
+abbrev pub stage : Index → Confirmation → List Tx → Option Index
+stage old _ [] = some old
+stage old anchor (tx ∷ txs) = elim (write old anchor tx) [
+  | none ↦ none
+  | some next ↦ stage next anchor txs
+]
+
+abbrev pub confirmation : ℕ → BlockHeader → Confirmation
+confirmation height h = record { block = (edit.block height h).block; time = h.time }
+
+abbrev pub Applied : State → ℕ → BlockHeader → List Tx → State → Type 0
+Applied old height h txs next =
+    (next.history ≡ old.history ++ [ old.current ])
+    × (edit.agrees (tip next.current.chain) (edit.block height h).block ≡ true)
+    × (ltb 0 height ≡ true)
+    × (edit.agrees (tip old.current.chain) (edit.parent height h) ≡ true)
+    × (edit.apply old.current.chain (edit.direct height h) ≡ some next.current.chain)
+    × edit.Accepted old.current.chain (some next.current.chain)
+    × (stage (index old.current.graph) (confirmation height h) txs ≡ some (index next.current.graph))
+
+abbrev pub rollback : State → BlockId → Option State
+rollback old expected =
+    let n = length old.history in
+    cond (edit.agrees (tip old.current.chain) expected && ltb 0 n)
+        (elim (get_elem? old.history (n - 1)) [
+          | none ↦ none
+          | some prior ↦ some (record { current = prior; history = take (n - 1) old.history })
+        ]) none
+
+abbrev pub outcome : Bool → State → Option State
+outcome ok state = cond ok (some state) none
+
+-- The ID supplied to rollback is determined by the applied header. The
+-- caller need not assume that rollback succeeded or that the journal
+-- was initially empty.
+pub round_trip : (old next final : State) (height : ℕ) (h : BlockHeader) (txs : List Tx) (ok : Bool)
+    → Applied old height h txs next
+    → rollback next (edit.block height h).block ≡ outcome ok final
+    → (ok ≡ true) × (final ≡ old)
+round_trip old next final height h txs ok applied undone =
+    let prior = old.history in
+    let saved = old.current in
+    let size : length (prior ++ [ saved ]) - 1 ≡ length prior = grind only lengths in
+    let last = at_pushed prior saved _ size in
+    let rest = before_pushed prior [ saved ] _ size in
+    let restored : rollback next (edit.block height h).block ≡ some old =
+        grind only (applied.0, applied.1, lengths, last, rest) in
+    grind_qf only (restored, undone)

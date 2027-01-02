@@ -2,7 +2,9 @@
 //! Each reply records acceptance and the entire chain in ascending order.
 //! G accepts transaction graph updates and replies only to queries.
 //! U combines graph and checkpoint updates with watched-output snapshots.
+//! R freezes initial graph observations before applying or rolling back blocks.
 mod graph;
+mod reorg;
 mod utxo;
 
 use std::io::{self, Read};
@@ -34,6 +36,7 @@ fn check(input: &[u8]) -> Option<Vec<u8>> {
     let (tag, rest) = input.split_first()?;
     if *tag == b'G' { return graph::check(rest); }
     if *tag == b'U' { return utxo::check(rest); }
+    if *tag == b'R' { return reorg::check(rest); }
     if *tag != b'C' || input.len() > 65_536 { return None; }
     let (genesis, mut rest) = rest.split_first_chunk::<32>()?;
     let mut chain = LocalChain::from_genesis_hash(BlockHash::from_internal(*genesis));

@@ -1,0 +1,93 @@
+//! Undo one connected block at a time, including changes to pre-existing
+//! transactions. An earlier sighting or witness belongs to the prior tip.
+use crate::{BlockId, Confirmation, LocalChain, TxGraph, agrees, block, parent, variants::duplicate};
+use rattle_bitcoin::{BlockHeader, Transaction};
+use std::mem::replace;
+
+ghost { use Rattle.rattle_chain.specs.Reorg as model };
+
+#[derive(Drop)]
+struct Snapshot {
+    chain: LocalChain,
+    graph: TxGraph,
+}
+
+/// This journal owns the live indexes and one snapshot per applied block.
+#[derive(Drop)]
+pub struct Reorg {
+    current: Snapshot,
+    history: Vec<Snapshot>,
+}
+
+fn write(draft: &mut TxGraph, anchor: Confirmation, tx: &Transaction) -> bool
+    ensures {
+        result ≡ true → model.write (model.index draft.old) anchor tx.now ≡ Some (model.index draft.new)
+    }
+{
+    let Some(id) = draft.insert_tx(duplicate(tx)) else { return false; };
+    draft.insert_anchor(id, anchor);
+    true
+}
+
+fn stage(mut draft: TxGraph, anchor: Confirmation, txs: &[Transaction]) -> Option<TxGraph>
+    ensures {
+        elim result [
+          | Some g ↦ model.stage (model.index draft) anchor txs.now ≡ Some (model.index g)
+          | None ↦ ⊤
+        ]
+    }
+{
+    for tx in txs {
+        if !write(&mut draft, anchor, tx) { return None; }
+    }
+    Some(draft)
+}
+
+impl Reorg {
+    /// The supplied chain and graph form the rollback boundary.
+    pub fn new(chain: LocalChain, graph: TxGraph) -> Self
+        ensures { result ≡ model.start chain graph }
+    {
+        Self { current: Snapshot { chain, graph }, history: Vec::new() }
+    }
+
+    pub fn chain(&self) -> &LocalChain
+        ensures { result.now ≡ self.now.current.chain }
+    {
+        &self.current.chain
+    }
+
+    pub fn graph(&self) -> &TxGraph
+        ensures { result.now ≡ self.now.current.graph }
+    {
+        &self.current.graph
+    }
+
+    /// Extend the tip with a caller-validated header and the relevant
+    /// transactions from that block. An empty slice updates only the chain.
+    pub fn apply_block(&mut self, height: u32, header: BlockHeader, txs: &[Transaction]) -> bool
+        ensures applied { result ≡ true → model.Applied self.old height header txs.now self.new }
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+    {
+        if height == 0 || !agrees(self.current.chain.tip(), parent(height, header)) { return false; }
+        let Some(chain) = self.current.chain.apply_header(height, header) else { return false; };
+        let id = block(height, header).block;
+        if !agrees(chain.tip(), id) { return false; }
+        let anchor = Confirmation { block: id, time: header.time as u64 };
+        let Some(graph) = stage(duplicate(&self.current.graph), anchor, txs) else { return false; };
+        let prior = replace(&mut self.current, Snapshot { chain, graph });
+        self.history.push(prior);
+        true
+    }
+
+    /// Reject stale tips and attempts to go below the initial snapshot.
+    pub fn rollback(&mut self, expected_tip: BlockId) -> bool
+        ensures exact { model.rollback self.old expected_tip ≡ model.outcome result self.new }
+        ensures rejected { result ≡ false → self.new ≡ self.old }
+    {
+        if !agrees(self.current.chain.tip(), expected_tip) || self.history.is_empty() { return false; }
+        let Some(prior) = self.history.pop() else { return false; };
+        self.current = prior;
+        true
+    }
+}

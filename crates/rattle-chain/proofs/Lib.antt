@@ -3,5 +3,6 @@ pub mod Graph
 pub mod Variants
 pub mod Active
 pub mod Utxo
+pub mod Canonical
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

@@ -9,3 +9,7 @@ pub mod Balance
 pub mod Priority
 pub mod Active
 pub mod Utxo
+pub mod Ties
+pub mod Canonical
+pub mod Reorg
+pub mod Equivalent

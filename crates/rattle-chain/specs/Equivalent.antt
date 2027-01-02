@@ -1,0 +1,111 @@
+from Prim.Native.Nat use ℕ, ◌+◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.core.specs.Traits.Cmp use text_eq
+from Rattle.rattle_bitcoin.specs.Transaction use Tx
+from Rattle.rattle_bitcoin.types use header-BlockHeader as Header
+from Rattle.rattle_chain.specs.Active use equivalent_order, select, source
+from Rattle.rattle_chain.specs.Canonical use canonical, schedule
+from Rattle.rattle_chain.specs.Chain use valid
+use Rattle.rattle_chain.specs.Graph as graph
+from Rattle.rattle_chain.specs.Observations use anchors_commute
+use Rattle.rattle_chain.specs.Order as chain
+from Rattle.rattle_chain.specs.Reorg use Applied, Index, confirmation, index, install, stage, write
+from Rattle.rattle_chain.specs.Ties use ordered, same_order
+from Rattle.rattle_chain.specs.Utxo use equivalent_view, track
+from Rattle.rattle_chain.types use Confirmation, LocalChain, TxGraph, Watch, reorg-Reorg as State
+from std.Bool use false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The order of block transactions on the wire is fixed. The wallet
+-- can learn the relevant bodies in any order after validating the block.
+abbrev distinct : Tx → Tx → Type 0
+distinct x y = text_eq (graph.body_id x).bytes (graph.body_id y).bytes ≡ false
+
+reverse : (x y : Tx) → distinct x y → distinct y x
+reverse x y different =
+    let a = (graph.body_id x).bytes in
+    let b = (graph.body_id y).bytes in
+    grind_qf only (different, (text_eq-eq b a).0, (text_eq-eq a a).1 refl)
+
+unchanged : (s : Index) (a : Confirmation) (x y u : Tx) → distinct y x
+    → (install s a x u).bodies (graph.body_id y).bytes ≡ s.bodies (graph.body_id y).bytes
+unchanged s a x y u different = grind_qf only different
+
+commute : (s : Index) (a : Confirmation) (x y u v : Tx) → distinct x y
+    → install (install s a x u) a y v ≡ install (install s a y v) a x u
+commute s a x y u v different =
+    let left = graph.body_id x in
+    let right = graph.body_id y in
+    let bodies = graph.independent s.bodies left.bytes right.bytes u v different in
+    let links = graph.index_commutes s.spends left right x.inputs y.inputs in
+    let anchors = anchors_commute s.anchors left right a a in
+    let lx = unchanged s a x y u (reverse x y different) in
+    let ly = unchanged s a y x v different in
+    let size : (install (install s a x u) a y v).count ≡ (install (install s a y v) a x u).count =
+        grind_qf only (lx, ly) in
+    grind_qf only (bodies, links, anchors, size)
+
+abbrev choice : Index → Tx → Tx
+choice old tx = elim (graph.candidate (old.bodies (graph.body_id tx).bytes) tx) [
+  | none ↦ tx
+  | some t ↦ t
+]
+
+-- Exchange any adjacent pair in a batch, including with a shared
+-- prevout. Both later writes and the ancestor traversal bound agree.
+pub exchange : (s : Index) (a : Confirmation) (before after : List Tx) (x y : Tx)
+    → distinct x y
+    → stage s a (before ++ (x ∷ y ∷ after)) ≡ stage s a (before ++ (y ∷ x ∷ after))
+exchange s a [] after x y different =
+    let u = choice s x in
+    let v = choice s y in
+    let keep_y = unchanged s a x y u (reverse x y different) in
+    let keep_x = unchanged s a y x v different in
+    let same = commute s a x y u v different in
+    grind_qf only (keep_x, keep_y, same)
+exchange s a (t ∷ before) after x y different =
+    let next : Index = elim (write s a t) [ none ↦ s | some out ↦ out ] in
+    grind_qf only (exchange next a before after x y different)
+
+abbrev pub Agree : TxGraph → TxGraph → LocalChain → LocalChain → Type 0
+Agree x y c d = (canonical x c ≡ canonical y d)
+    × ((ws : List Watch) → track x c ws ≡ track y d ws)
+
+-- Equivalent checkpoint updates and graph observations determine both
+-- the order and every watched snapshot, without an insertion-order premise.
+pub views : (x y : TxGraph) (c d : LocalChain)
+    → index x ≡ index y → valid c ≡ true → valid d ≡ true
+    → c.genesis ≡ d.genesis → chain.Equivalent c.points d.points
+    → Agree x y c d
+views x y c d evidence left right network same =
+    let bodies = ap (λ (s : Index). s.bodies) evidence in
+    let edges = ap (λ (s : Index). s.spends) evidence in
+    let count = ap (λ (s : Index). s.count) evidence in
+    let anchors = ap (λ (s : Index). s.anchors) evidence in
+    let times = ap (λ (s : Index). s.times) evidence in
+    let points = chain.canonical c d left right network same in
+    let chosen = equivalent_order x y c d bodies edges count anchors times points in
+    let keys = same_order x y c d (select (source x c)) anchors times points
+        ∙ ap (ordered y d) chosen in
+    ((λ i. schedule (bodies i) (chosen i) (keys i)),
+        λ ws. equivalent_view x y c d ws bodies edges count anchors times left right network same)
+
+-- Apply the actual block postconditions. Equality of the resulting
+-- indexes and their entry counts follows from these two successful calls.
+pub block_swap : (old l r : State) (height : ℕ) (h : Header) (before after : List Tx) (x y : Tx)
+    → distinct x y
+    → Applied old height h (before ++ (x ∷ y ∷ after)) l
+    → Applied old height h (before ++ (y ∷ x ∷ after)) r
+    → (index l.current.graph ≡ index r.current.graph)
+      × Agree l.current.graph r.current.graph l.current.chain r.current.chain
+block_swap old l r height h before after x y different left right =
+    let same = exchange (index old.current.graph) (confirmation height h) before after x y different in
+    let evidence = sym left.6 ∙ same ∙ right.6 in
+    let chains : l.current.chain ≡ r.current.chain =
+        grind_qf only (left.4, right.4) in
+    let equal : index l.current.graph ≡ index r.current.graph = grind_qf only evidence in
+    (equal, views l.current.graph r.current.graph l.current.chain r.current.chain
+        equal left.5.1 right.5.1
+        (grind_qf only chains) (λ h. grind_qf only chains))

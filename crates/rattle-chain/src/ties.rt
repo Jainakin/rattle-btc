@@ -1,0 +1,105 @@
+//! BDK orders each topological level by chain position, then internal txid.
+use crate::{Confirmation, LocalChain, Position, Seen, TxGraph, observations, priority};
+use rattle_bitcoin::Txid;
+use std::cmp::Ordering;
+
+ghost { use Rattle.rattle_chain.specs.Ties as model };
+
+#[derive(Clone, Copy)]
+enum Key {
+    Confirmed(Confirmation, Option<Txid>),
+    Pending(Option<u64>, Option<u64>),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Rank {
+    id: Txid,
+    key: Key,
+}
+
+fn time_order(x: Option<u64>, y: Option<u64>) -> Ordering
+    ensures { result ≡ model.time_order x y }
+{
+    match (x, y) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => a.cmp(&b),
+    }
+}
+
+fn descendant_order(x: Option<Txid>, y: Option<Txid>) -> Ordering
+    ensures { result ≡ model.descendant_order x y }
+{
+    match (x, y) {
+        (None, None) => Ordering::Equal,
+        (None, Some(_)) => Ordering::Greater,
+        (Some(_), None) => Ordering::Less,
+        (Some(a), Some(b)) => observations::id_order(a, b),
+    }
+}
+
+fn key_order(a: Key, b: Key) -> Ordering
+    ensures { result ≡ model.key_order a b }
+{
+    match (a, b) {
+        (Key::Confirmed(x, s), Key::Confirmed(y, t)) => {
+            x.block.height.cmp(&y.block.height).then(x.time.cmp(&y.time).then(descendant_order(s, t)))
+        }
+        (Key::Confirmed(_, _), Key::Pending(_, _)) => Ordering::Less,
+        (Key::Pending(_, _), Key::Confirmed(_, _)) => Ordering::Greater,
+        (Key::Pending(f, x), Key::Pending(g, y)) => time_order(f, g).then(time_order(x, y)),
+    }
+}
+
+pub(crate) fn compare_rank(x: Rank, y: Rank) -> Ordering
+    ensures { result ≡ model.compare x y }
+{
+    key_order(x.key, y.key).then(observations::id_order(x.id, y.id))
+}
+
+fn first(t: Option<Seen>) -> Option<u64>
+    ensures { result ≡ model.first t }
+{
+    Some(t?.first)
+}
+
+fn last(t: Option<Seen>) -> Option<u64>
+    ensures { result ≡ model.last t }
+{
+    Some(t?.last)
+}
+
+fn key(g: &TxGraph, c: &LocalChain, p: Position) -> Key
+    ensures { result ≡ model.key (model.evidence g.now c.now) p }
+{
+    if let Some(a) = priority::first_confirmation(c, g.anchors(p.id).as_slice()) {
+        return Key::Confirmed(a, None);
+    }
+    if let Some(a) = priority::first_confirmation(c, g.anchors(p.root).as_slice()) {
+        return Key::Confirmed(a, Some(p.root));
+    }
+    Key::Pending(first(g.seen(p.id)), last(g.seen(p.root)))
+}
+
+fn ranked(g: &TxGraph, c: &LocalChain, chosen: &[Position]) -> Vec<Rank>
+    ensures { result ≡ model.ranked (model.evidence g.now c.now) chosen.now }
+{
+    let mut out = Vec::new();
+    for p in chosen {
+        let item = Rank { id: p.id, key: key(g, c, *p) };
+        out = observations::insert_rank(item, out.as_slice());
+    }
+    out
+}
+
+pub(crate) fn ordered(g: &TxGraph, c: &LocalChain, chosen: &[Position]) -> Vec<Txid>
+    ensures { result ≡ model.ordered g.now c.now chosen.now }
+{
+    let mut out = Vec::new();
+    let ranks = ranked(g, c, chosen);
+    for r in ranks.as_slice() {
+        out.push(r.id);
+    }
+    out
+}

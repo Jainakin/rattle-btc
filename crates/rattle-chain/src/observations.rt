@@ -1,6 +1,7 @@
 //! Confirmation evidence and local sighting times can precede the transaction.
 use crate::{Confirmation, Seen, TxGraph};
 use crate::priority::{Seed, compare};
+use crate::ties::{Rank, compare_rank};
 use rattle_bitcoin::Txid;
 use std::cmp::Ordering;
 
@@ -18,7 +19,7 @@ pub(crate) struct Observation {
     value: Seen,
 }
 
-fn id_order(x: Txid, y: Txid) -> Ordering
+pub(crate) fn id_order(x: Txid, y: Txid) -> Ordering
     ensures { result ≡ model.id_order x y }
 {
     x.to_internal().as_slice().cmp(&y.to_internal().as_slice())
@@ -87,6 +88,7 @@ macro_rules! sorted_insert {
 }
 
 sorted_insert!(insert_seed, Seed, compare, keep, specs::Priority::insert_seed);
+sorted_insert!(insert_rank, Rank, compare_rank, keep, specs::Ties::insert_rank);
 sorted_insert!(insert_id, Txid, id_order, keep, specs::Observations::insert_id);
 sorted_insert!(add_anchor, Anchor, anchor_order, keep, specs::Observations::add_anchor);
 sorted_insert!(add_time, Observation, observed_order, span, specs::Observations::add_time);
