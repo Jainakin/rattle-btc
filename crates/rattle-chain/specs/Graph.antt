@@ -166,8 +166,8 @@ independent_updates base a b ab ba s x y u v different first second xy yx =
         grind_qf only (different, (text_eq-eq y.bytes x.bytes).0, (text_eq-eq x.bytes x.bytes).1 refl) in
     let stays_a : a y.bytes ≡ base y.bytes = grind_qf only (first, reverse) in
     let stays_b : b x.bytes ≡ base x.bytes = grind_qf only (second, different) in
-    let left = elim (candidate (base x.bytes) u) [ none ↦ u | some t ↦ t ] in
-    let right = elim (candidate (base y.bytes) v) [ none ↦ v | some t ↦ t ] in
+    let left : Tx = elim (candidate (base x.bytes) u) [ none ↦ u | some t ↦ t ] in
+    let right : Tx = elim (candidate (base y.bytes) v) [ none ↦ v | some t ↦ t ] in
     let left_last : ba ≡ replace b x.bytes left =
         grind_qf only (written b ba x u yx, stays_b) in
     let right_last : ab ≡ replace a y.bytes right =
