@@ -7,7 +7,7 @@ fn block(height: u32, tag: u8) -> BlockId {
     BlockId { height, hash: BlockHash::from_internal([tag; 32]) }
 }
 
-fn payment(prev: OutPoint, amount: u64, tag: u32) -> Transaction {
+fn payment(prev: OutPoint, value: Amount, tag: u32) -> Transaction {
     Transaction {
         version: Version::from_consensus(2),
         inputs: Vec::from([TxIn {
@@ -15,7 +15,7 @@ fn payment(prev: OutPoint, amount: u64, tag: u32) -> Transaction {
             sequence: Sequence::from_consensus(u32::MAX), witness: Vec::new(),
         }]),
         outputs: Vec::from([TxOut {
-            value: Amount::from_sat(amount).unwrap(),
+            value,
             script_pubkey: Vec::from([0x51]),
         }]),
         lock_time: AbsoluteLockTime::from_consensus(tag),
@@ -44,14 +44,16 @@ fn mature_coinbase_and_pending_spender() -> u8 {
     let Some(at_100) = at_99.apply_update(&[block(99, 99), block(100, 100)]) else { return 2; };
     let mut graph = TxGraph::new();
     let null = OutPoint::new(Txid::from_internal([0; 32]), u32::MAX);
-    let Some(id) = graph.insert_tx(payment(null, 50, 0)) else { return 3; };
+    let reward = payment(null, Amount::from_sat(50).unwrap(), 0);
+    let Some(id) = graph.insert_tx(reward) else { return 3; };
     graph.insert_anchor(id, Confirmation { block: mined, time: 0 });
     let coin = Watch { outpoint: OutPoint::new(id, 0), trusted: false };
     let Some(young) = graph.track(&at_99, &[coin]) else { return 4; };
     if young.balance().immature.to_sat() != 50 { return 5; }
     let Some(mature) = graph.track(&at_100, &[coin]) else { return 6; };
     if mature.balance().confirmed.to_sat() != 50 { return 7; }
-    let Some(spend) = graph.insert_tx(payment(coin.outpoint, 48, 1)) else { return 8; };
+    let spend_tx = payment(coin.outpoint, Amount::from_sat(48).unwrap(), 1);
+    let Some(spend) = graph.insert_tx(spend_tx) else { return 8; };
     graph.insert_seen_at(spend, 0);
     let change = Watch { outpoint: OutPoint::new(spend, 0), trusted: true };
     let Some(view) = graph.track(&at_100, &[coin, change]) else { return 9; };
@@ -79,8 +81,10 @@ fn branch_switch_restores_the_other_outpoint() -> u8 {
     let Some(back) = right.apply_update(&[initial, a]) else { return 3; };
     let mut graph = TxGraph::new();
     let outside = OutPoint::new(Txid::from_internal([8; 32]), 1);
-    let Some(first) = graph.insert_tx(payment(outside, 10, 1)) else { return 4; };
-    let Some(second) = graph.insert_tx(payment(outside, 11, 2)) else { return 5; };
+    let first_tx = payment(outside, Amount::from_sat(10).unwrap(), 1);
+    let Some(first) = graph.insert_tx(first_tx) else { return 4; };
+    let second_tx = payment(outside, Amount::from_sat(11).unwrap(), 2);
+    let Some(second) = graph.insert_tx(second_tx) else { return 5; };
     graph.insert_anchor(first, Confirmation { block: a, time: 0 });
     graph.insert_anchor(second, Confirmation { block: b, time: 1 });
     let keys = [

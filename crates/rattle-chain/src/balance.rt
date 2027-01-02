@@ -72,14 +72,10 @@ mod tests {
     use crate::{Balance, Category, TrackedOutput};
     use rattle_bitcoin::{Amount, OutPoint, Txid};
 
-    fn sat(n: u64) -> Amount {
-        Amount::from_sat(n).unwrap()
-    }
-
-    fn row(index: u32, n: u64, category: Category) -> TrackedOutput {
+    fn row(index: u32, value: Amount, category: Category) -> TrackedOutput {
         TrackedOutput {
             outpoint: OutPoint::new(Txid::from_internal([1; 32]), index),
-            value: sat(n), category, spent_by: None,
+            value, category, spent_by: None,
         }
     }
 
@@ -105,39 +101,41 @@ mod tests {
 
     #[test]
     fn count_unspent_outputs_by_category() -> u8 {
-        let a = row(0, 1, Category::Immature);
-        let b = row(1, 2, Category::TrustedPending);
-        let c = row(2, 4, Category::UntrustedPending);
-        let d = row(3, 8, Category::Confirmed);
-        let e = row(4, 16, Category::Confirmed);
-        let mut spent = row(5, 2_100_000_000_000_000, Category::Confirmed);
+        let a = row(0, Amount::from_sat(1).unwrap(), Category::Immature);
+        let b = row(1, Amount::from_sat(2).unwrap(), Category::TrustedPending);
+        let c = row(2, Amount::from_sat(4).unwrap(), Category::UntrustedPending);
+        let d = row(3, Amount::from_sat(8).unwrap(), Category::Confirmed);
+        let e = row(4, Amount::from_sat(16).unwrap(), Category::Confirmed);
+        let mut spent = row(5, Amount::from_sat(2_100_000_000_000_000).unwrap(), Category::Confirmed);
         spent.spent_by = Some(Txid::from_internal([2; 32]));
         let Some(funds) = balance(&[a, b, spent, c, d, e]) else { return 1; };
-        if funds.immature != sat(1) || funds.trusted_pending != sat(2)
-            || funds.untrusted_pending != sat(4) || funds.confirmed != sat(24)
+        if funds.immature.to_sat() != 1 || funds.trusted_pending.to_sat() != 2
+            || funds.untrusted_pending.to_sat() != 4 || funds.confirmed.to_sat() != 24
         { return 2; }
-        if funds.total() != Some(sat(31)) || funds.trusted_spendable() != Some(sat(26)) {
+        if funds.total() != Amount::from_sat(31)
+            || funds.trusted_spendable() != Amount::from_sat(26)
+        {
             return 3;
         }
         if balance(&[e, d, c, b, a]) != Some(funds) { return 4; }
         let Some(empty) = balance(&[]) else { return 5; };
-        if balance(&[spent]) != Some(empty) || empty.total() != Some(sat(0)) { return 6; }
+        if balance(&[spent]) != Some(empty) || empty.total() != Amount::from_sat(0) { return 6; }
         0
     }
 
     #[test]
     fn money_range_applies_across_categories() -> u8 {
         let limit = 2_100_000_000_000_000u64;
-        let a = row(0, limit - 1, Category::Confirmed);
-        let b = row(1, 1, Category::UntrustedPending);
-        let c = row(2, 1, Category::Immature);
+        let a = row(0, Amount::from_sat(limit - 1).unwrap(), Category::Confirmed);
+        let b = row(1, Amount::from_sat(1).unwrap(), Category::UntrustedPending);
+        let c = row(2, Amount::from_sat(1).unwrap(), Category::Immature);
         let Some(funds) = balance(&[a, b]) else { return 1; };
-        if funds.total() != Some(sat(limit)) || balance(&[a, b, c]).is_some() { return 2; }
-        let d = row(3, 2, Category::Confirmed);
+        if funds.total() != Amount::from_sat(limit) || balance(&[a, b, c]).is_some() { return 2; }
+        let d = row(3, Amount::from_sat(2).unwrap(), Category::Confirmed);
         if balance(&[a, d]).is_some() || balance(&[c, b, a]).is_some() { return 3; }
         let excess = Balance {
-            confirmed: sat(limit), trusted_pending: sat(1),
-            untrusted_pending: sat(0), immature: sat(0),
+            confirmed: Amount::from_sat(limit).unwrap(), trusted_pending: Amount::from_sat(1).unwrap(),
+            untrusted_pending: Amount::from_sat(0).unwrap(), immature: Amount::from_sat(0).unwrap(),
         };
         if excess.total().is_some() || excess.trusted_spendable().is_some() { return 4; }
         0
