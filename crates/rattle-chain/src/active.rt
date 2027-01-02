@@ -1,0 +1,119 @@
+//! Stage a candidate and its known ancestors together. A conflict
+//! anywhere in this package discards all its provisional positions.
+use crate::{LocalChain, Position, TxGraph, graph::same_id, priority};
+use rattle_bitcoin::{TxIn, Txid};
+
+ghost { use Rattle.rattle_chain.specs.Active as model };
+
+pub(crate) fn find(positions: &[Position], id: Txid) -> Option<Position>
+    ensures { result ≡ model.find positions.now id }
+{
+    for p in positions {
+        if same_id(p.id, id) { return Some(*p); }
+    }
+    None
+}
+
+pub(crate) fn spender(selected: &[Position], ids: &[Txid]) -> Option<Txid>
+    ensures { result ≡ model.spender selected.now ids.now }
+{
+    for id in ids {
+        if find(selected, *id).is_some() { return Some(*id); }
+    }
+    None
+}
+
+fn has(fixed: &[Position], pending: &[Position], id: Txid) -> bool
+    ensures { result ≡ model.has fixed.now pending.now id }
+{
+    find(fixed, id).is_some() || find(pending, id).is_some()
+}
+
+fn rival(fixed: &[Position], pending: &[Position], own: Txid, ids: &[Txid]) -> bool
+    ensures { result ≡ model.rival fixed.now pending.now own ids.now }
+{
+    for other in ids {
+        if !same_id(own, *other) && has(fixed, pending, *other) { return true; }
+    }
+    false
+}
+
+fn parent(
+    g: &TxGraph, c: &LocalChain, fixed: &[Position], height: Option<u32>,
+    mut pending: Vec<Position>, id: Txid,
+) -> Vec<Position>
+    ensures { result ≡ model.parent (model.source g.now c.now) fixed.now height pending id }
+{
+    if has(fixed, pending.as_slice(), id) || g.get_tx(id).is_none() { return pending; }
+    let direct = priority::confirmed(g, c, id);
+    let inherited = if direct.is_some() { direct } else { height };
+    pending.push(Position { id, height: inherited });
+    pending
+}
+
+fn extend(
+    g: &TxGraph, c: &LocalChain, fixed: &[Position], height: Option<u32>, own: Txid,
+    mut pending: Vec<Position>, inputs: &[TxIn],
+) -> Option<Vec<Position>>
+    ensures { result ≡ model.extend (model.source g.now c.now) fixed.now height own pending inputs.now }
+{
+    for input in inputs {
+        let point = input.previous_output;
+        if point.is_null() { continue; }
+        if rival(fixed, pending.as_slice(), own, g.outspends(point)) { return None; }
+        pending = parent(g, c, fixed, height, pending, point.txid());
+    }
+    Some(pending)
+}
+
+fn visit(
+    g: &TxGraph, c: &LocalChain, fixed: &[Position], height: Option<u32>,
+    pending: Vec<Position>, i: usize,
+) -> Option<Vec<Position>>
+    ensures { result ≡ model.visit (model.source g.now c.now) fixed.now height pending i }
+{
+    let p = *pending.as_slice().get(i)?;
+    let tx = g.get_tx(p.id)?;
+    extend(g, c, fixed, height, p.id, pending, tx.inputs.as_slice())
+}
+
+// Each body is enqueued at most once. The entry count bounds even
+// a traversal through inconsistent, cyclic caller evidence.
+fn scan(
+    count: usize, g: &TxGraph, c: &LocalChain, fixed: &[Position], root: Position,
+) -> Option<Vec<Position>>
+    ensures { result ≡ model.scan count (model.source g.now c.now) fixed.now root.height 0 [ root ] }
+{
+    let mut left = count;
+    let mut pending = Vec::from([root]);
+    let mut i: usize = 0;
+    while left > 0 {
+        if i >= pending.len() { return Some(pending); }
+        let next = visit(g, c, fixed, root.height, pending, i)?;
+        pending = next;
+        i += 1;
+        left -= 1;
+    }
+    if i < pending.len() { None } else { Some(pending) }
+}
+
+fn accept(g: &TxGraph, c: &LocalChain, mut fixed: Vec<Position>, root: Position) -> Vec<Position>
+    ensures { result ≡ model.accept (model.source g.now c.now) fixed root }
+{
+    if find(fixed.as_slice(), root.id).is_some() { return fixed; }
+    if let Some(pending) = scan(g.entries.len(), g, c, fixed.as_slice(), root) {
+        fixed.extend_from_slice(pending.as_slice());
+    }
+    fixed
+}
+
+pub(crate) fn select(g: &TxGraph, c: &LocalChain) -> Vec<Position>
+    ensures { result ≡ model.select (model.source g.now c.now) }
+{
+    let roots = priority::ordered(g, c);
+    let mut fixed = Vec::new();
+    for root in roots.as_slice() {
+        fixed = accept(g, c, fixed, *root);
+    }
+    fixed
+}

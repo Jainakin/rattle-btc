@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Priority {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+from Rattle.rattle_chain.specs.Observations use keep, scan
+use Rattle.rattle_chain.specs.Priority as model
+from std.List use [], foldl
+from std.Path use ◌≡◌
+
+abbrev pub priority-first_active : given.priority-first_active-given
+priority-first_active = record {
+    loop-a = λ now. model.first_active now.chain.now.points now.a-iterator
+        ≡ model.first_active now.chain.now.points now.anchors.now;
+}
+
+abbrev pub observations-insert_seed : given.observations-insert_seed-given
+observations-insert_seed = record {
+    loop-current! = λ now. scan model.compare keep now.item! now.pending! now.out! now.current!-iterator
+        ≡ model.insert_seed now.item! now.items!.now;
+}
+
+abbrev pub priority-ids : given.priority-ids-given
+priority-ids = record {
+    loop-a = λ now. foldl model.add_anchor now.out now.a-iterator
+        ≡ foldl model.add_anchor [] now.graph.now.anchors;
+    loop-t = λ now. foldl model.add_seen now.out now.t-iterator
+        ≡ model.ids now.graph.now.anchors now.graph.now.times;
+}
+
+abbrev pub priority-ranked : given.priority-ranked-given
+priority-ranked = record {
+    loop-id = λ now. let e = model.evidence now.graph.now now.chain.now in
+        foldl (model.rank e) now.out now.id-iterator ≡ model.ranked e;
+}
+
+abbrev pub priority-ordered : given.priority-ordered-given
+priority-ordered = record {
+    loop-item = λ now. foldl model.append now.out now.item-iterator
+        ≡ model.ordered now.graph.now now.chain.now;
+}

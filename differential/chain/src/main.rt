@@ -1,7 +1,9 @@
 //! C, genesis hash, then a sequence of ID updates or header connections.
 //! Each reply records acceptance and the entire chain in ascending order.
 //! G accepts transaction graph updates and replies only to queries.
+//! U combines graph and checkpoint updates with watched-output snapshots.
 mod graph;
+mod utxo;
 
 use std::io::{self, Read};
 use rattle_bitcoin::{BlockHash, BlockHeader};
@@ -16,9 +18,22 @@ fn read_id(input: &[u8]) -> Option<(BlockId, &[u8])> {
     }, rest))
 }
 
+fn read_blocks(n: u32, input: &[u8]) -> Option<(Vec<BlockId>, &[u8])> {
+    if n > u32::try_from(input.len() / 36).ok()? { return None; }
+    let mut rest = input;
+    let mut blocks = Vec::new();
+    for _ in 0..n {
+        let (block, tail) = read_id(rest)?;
+        blocks.push(block);
+        rest = tail;
+    }
+    Some((blocks, rest))
+}
+
 fn check(input: &[u8]) -> Option<Vec<u8>> {
     let (tag, rest) = input.split_first()?;
     if *tag == b'G' { return graph::check(rest); }
+    if *tag == b'U' { return utxo::check(rest); }
     if *tag != b'C' || input.len() > 65_536 { return None; }
     let (genesis, mut rest) = rest.split_first_chunk::<32>()?;
     let mut chain = LocalChain::from_genesis_hash(BlockHash::from_internal(*genesis));
@@ -30,14 +45,8 @@ fn check(input: &[u8]) -> Option<Vec<u8>> {
         let n = u32::from_le_bytes(*number);
         let next = match *op {
             0 => {
-                if n > u32::try_from(tail.len() / 36).ok()? { return None; }
-                let mut blocks = Vec::new();
+                let (blocks, tail) = read_blocks(n, tail)?;
                 rest = tail;
-                for _ in 0..n {
-                    let (block, tail) = read_id(rest)?;
-                    blocks.push(block);
-                    rest = tail;
-                }
                 chain.apply_update(blocks.as_slice())
             },
             1 | 2 => {

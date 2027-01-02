@@ -1,0 +1,159 @@
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.rattle_bitcoin.specs.Amount use limit
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid
+from Rattle.rattle_chain.types use Balance as Funds, Category, TrackedOutput
+from native.Bool use leb, ltb
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.List use List, [], foldl, foldl-append, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub classify : ℕ → Option ℕ → Bool → Bool → Option Category
+classify _ none coinbase trusted = cond coinbase none
+    (some (cond trusted Category.TrustedPending Category.UntrustedPending))
+classify tip (some height) coinbase _ = cond (ltb tip height) none
+    (some (cond (coinbase && ltb (tip - height) 99) Category.Immature Category.Confirmed))
+
+-- A spend in the next block must be at least 100 blocks above the coinbase.
+pub mature : (tip height : ℕ) (trusted : Bool) → height + 100 ≤ tip + 1
+    → classify tip (some height) true trusted ≡ some Category.Confirmed
+mature tip height trusted old = grind
+
+pub immature : (tip height : ℕ) (trusted : Bool) → height ≤ tip → tip + 1 < height + 100
+    → classify tip (some height) true trusted ≡ some Category.Immature
+immature tip height trusted mined young = grind
+
+abbrev pub keep : List TrackedOutput → TrackedOutput → List TrackedOutput
+keep out row = elim row.spent_by [
+  | none ↦ out ++ [ row ]
+  | some _ ↦ out
+]
+
+abbrev pub unspent : List TrackedOutput → List TrackedOutput
+unspent = foldl keep []
+
+abbrev pub empty : Funds
+empty = record { immature = 0; trusted_pending = 0; untrusted_pending = 0; confirmed = 0 }
+
+abbrev pub spendable : Funds → ℕ
+spendable b = b.confirmed + b.trusted_pending
+
+abbrev pub total : Funds → ℕ
+total b = spendable b + b.untrusted_pending + b.immature
+
+abbrev pub finish : Funds → Option Funds
+finish b = cond (leb (total b) limit) (some b) none
+
+abbrev bucket : Category → Funds → ℕ
+bucket Category.Immature b = b.immature
+bucket Category.TrustedPending b = b.trusted_pending
+bucket Category.UntrustedPending b = b.untrusted_pending
+bucket Category.Confirmed b = b.confirmed
+
+abbrev credit : Category → ℕ → Funds
+credit Category.Immature n =
+    record { immature = n; trusted_pending = 0; untrusted_pending = 0; confirmed = 0 }
+credit Category.TrustedPending n =
+    record { immature = 0; trusted_pending = n; untrusted_pending = 0; confirmed = 0 }
+credit Category.UntrustedPending n =
+    record { immature = 0; trusted_pending = 0; untrusted_pending = n; confirmed = 0 }
+credit Category.Confirmed n =
+    record { immature = 0; trusted_pending = 0; untrusted_pending = 0; confirmed = n }
+
+abbrev plus : Funds → Funds → Funds
+plus a b = record {
+    immature = a.immature + b.immature;
+    trusted_pending = a.trusted_pending + b.trusted_pending;
+    untrusted_pending = a.untrusted_pending + b.untrusted_pending;
+    confirmed = a.confirmed + b.confirmed;
+}
+
+abbrev add : Funds → TrackedOutput → Funds
+add b row = elim row.spent_by [
+  | some _ ↦ b
+  | none ↦ plus b (credit row.category row.value)
+]
+
+abbrev pub step : Funds → TrackedOutput → Option Funds
+step b row = elim row.spent_by [
+  | some _ ↦ some b
+  | none ↦ let next = add b row in cond (leb (bucket row.category next) limit) (some next) none
+]
+
+abbrev pub collect : Funds → List TrackedOutput → Option Funds
+collect b [] = finish b
+collect b (x ∷ xs) = elim (step b x) [
+  | none ↦ none
+  | some next ↦ collect next xs
+]
+
+abbrev pub balance : List TrackedOutput → Option Funds
+balance = collect empty
+
+part : (c : Category) (b : Funds) → bucket c b ≤ total b
+part Category.Immature b = omega
+part Category.TrustedPending b = omega
+part Category.UntrustedPending b = omega
+part Category.Confirmed b = omega
+
+grows : (b : Funds) (xs : List TrackedOutput) → total b ≤ total (foldl add b xs)
+grows b [] = omega
+grows b (x ∷ xs) =
+    let next : total b ≤ total (add b x) = grind in
+    omega only (next, grows (add b x) xs)
+
+-- An individual bucket cannot overflow unless the final total is out of range.
+pub exact : (b : Funds) (xs : List TrackedOutput)
+    → collect b xs ≡ finish (foldl add b xs)
+exact b [] = refl
+exact b (x ∷ xs) =
+    let next = add b x in
+    grind_qf only (part x.category next, grows next xs, exact next xs)
+
+pub bounded : (xs : List TrackedOutput) (b : Funds) → balance xs ≡ some b → total b ≤ limit
+bounded xs b ok = grind_qf only (ok, exact empty xs)
+
+kept : (out : List TrackedOutput) (x : TrackedOutput)
+    → foldl add empty (keep out x) ≡ add (foldl add empty out) x
+kept out x = grind_qf only (foldl-append add empty out [ x ])
+
+filtered : (out xs : List TrackedOutput)
+    → foldl add empty (foldl keep out xs) ≡ foldl add (foldl add empty out) xs
+filtered out [] = refl
+filtered out (x ∷ xs) =
+    filtered (keep out x) xs ∙ ap (λ b. foldl add b xs) (kept out x)
+
+pub unspent_balance : (xs : List TrackedOutput) → balance (unspent xs) ≡ balance xs
+unspent_balance xs =
+    exact empty (unspent xs) ∙ ap finish (filtered [] xs) ∙ sym (exact empty xs)
+
+pub ignore_spent : (before after : List TrackedOutput) (x : TrackedOutput) (id : Txid)
+    → x.spent_by ≡ some id → balance (before ++ (x ∷ after)) ≡ balance (before ++ after)
+ignore_spent before after x id spent =
+    let skip : add (foldl add empty before) x ≡ foldl add empty before = grind_qf only spent in
+    exact empty (before ++ (x ∷ after))
+    ∙ ap finish (foldl-append add empty before (x ∷ after)
+        ∙ ap (λ b. foldl add b after) skip ∙ sym (foldl-append add empty before after))
+    ∙ sym (exact empty (before ++ after))
+
+swap_amounts : (b x y : ℕ) → b + x + y ≡ b + y + x
+swap_amounts b x y = omega
+
+commute : (b x y : Funds) → plus (plus b x) y ≡ plus (plus b y) x
+commute b x y =
+    grind_qf only (swap_amounts b.immature x.immature y.immature,
+        swap_amounts b.trusted_pending x.trusted_pending y.trusted_pending,
+        swap_amounts b.untrusted_pending x.untrusted_pending y.untrusted_pending,
+        swap_amounts b.confirmed x.confirmed y.confirmed)
+
+-- Arbitrary adjacent swaps preserve both the categories and overflow rejection.
+pub swap : (before after : List TrackedOutput) (x y : TrackedOutput)
+    → balance (before ++ (x ∷ y ∷ after)) ≡ balance (before ++ (y ∷ x ∷ after))
+swap before after x y =
+    let b = foldl add empty before in
+    let same : add (add b x) y ≡ add (add b y) x =
+        grind_qf only (commute b (credit x.category x.value) (credit y.category y.value)) in
+    exact empty (before ++ (x ∷ y ∷ after))
+    ∙ ap finish (foldl-append add empty before (x ∷ y ∷ after)
+        ∙ ap (λ z. foldl add z after) same ∙ sym (foldl-append add empty before (y ∷ x ∷ after)))
+    ∙ sym (exact empty (before ++ (y ∷ x ∷ after)))

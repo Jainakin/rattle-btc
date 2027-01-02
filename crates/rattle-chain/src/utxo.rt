@@ -1,0 +1,96 @@
+use crate::{Balance, LocalChain, OutputSet, Position, TrackedOutput, TxGraph, Watch};
+use crate::{active, balance, priority};
+use rattle_bitcoin::Txid;
+use std::collections::BTreeSet;
+
+ghost { use Rattle.rattle_chain.specs.Active as selected };
+ghost { use Rattle.rattle_chain.specs.Balance as funds };
+ghost { use Rattle.rattle_chain.specs.Utxo as model };
+
+fn remember(seen: &mut BTreeSet<Vec<u8>>, key: Vec<u8>) -> bool
+    ensures {
+        (result ≡ not (model.members seen.old key))
+        × (model.members seen.new ≡ model.mark (model.members seen.old) key)
+    }
+{
+    seen.insert(key)
+}
+
+fn unique(watched: &[Watch]) -> bool
+    ensures { result ≡ model.unique watched.now }
+{
+    let mut seen = BTreeSet::new();
+    for watch in watched {
+        if !remember(&mut seen, watch.outpoint.encode().to_vec()) { return false; }
+    }
+    true
+}
+
+fn row(g: &TxGraph, positions: &[Position], tip: u32, watch: Watch) -> Option<TrackedOutput>
+    ensures { result ≡ model.row (model.index g.now) positions.now tip watch }
+{
+    let point = watch.outpoint;
+    let position = active::find(positions, point.txid())?;
+    let tx = g.get_tx(point.txid())?;
+    let output = g.get_txout(point)?;
+    let category = balance::classify(tip, position.height, priority::coinbase(tx), watch.trusted)?;
+    let spent_by = active::spender(positions, g.outspends(point));
+    Some(TrackedOutput { outpoint: point, value: output.value, category, spent_by })
+}
+
+fn project(g: &TxGraph, positions: &[Position], tip: u32, watched: &[Watch]) -> Vec<TrackedOutput>
+    ensures { result ≡ model.project (model.index g.now) positions.now tip watched.now }
+{
+    let mut out = Vec::new();
+    for watch in watched {
+        if let Some(output) = row(g, positions, tip, *watch) { out.push(output); }
+    }
+    out
+}
+
+impl TxGraph {
+    /// Snapshot distinct wallet outpoints in caller order. Ignore missing
+    /// outputs and losing conflicts. Reject repeated keys and excess value.
+    pub fn track(&self, chain: &LocalChain, watched: &[Watch]) -> Option<OutputSet>
+        ensures { result ≡ model.track self.now chain.now watched.now }
+    {
+        if !unique(watched) { return None; }
+        let positions = active::select(self, chain);
+        let outputs = project(self, positions.as_slice(), chain.tip().height, watched);
+        let balance = balance::balance(outputs.as_slice())?;
+        Some(OutputSet { positions, outputs, balance })
+    }
+}
+
+impl OutputSet {
+    /// Includes selected ancestors even if none of their outputs are watched.
+    pub fn contains_tx(&self, id: Txid) -> bool
+        ensures { result ≡ model.present (selected.find self.now.positions id) }
+    {
+        active::find(self.positions.as_slice(), id).is_some()
+    }
+
+    /// All observed outputs in the selected history, including spent ones.
+    pub fn outputs(&self) -> &[TrackedOutput]
+        ensures { result.now ≡ self.now.outputs }
+    {
+        self.outputs.as_slice()
+    }
+
+    pub fn balance(&self) -> Balance
+        ensures { result ≡ self.now.balance }
+    {
+        self.balance
+    }
+
+    /// Pending spenders also remove a coin. Immature coinbases stay visible.
+    pub fn unspent(&self) -> Vec<TrackedOutput>
+        ensures { result ≡ funds.unspent self.now.outputs }
+    {
+        let mut out = Vec::new();
+        for row in self.outputs.as_slice() {
+            if row.spent_by.is_none() { out.push(*row); }
+        }
+        out
+    }
+}

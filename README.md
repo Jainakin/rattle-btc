@@ -536,6 +536,27 @@ select the chain. For same-txid witness updates and the limits of the
 order proofs, see [M5.T02](tasks/M5.T02.md) and the
 [BDK comparison](docs/bdk-chain.md#transaction-graph).
 
+## Watched outputs
+
+Call [`graph.track(&chain, &watched)`](crates/rattle-chain/src/utxo.rt)
+after the graph or chain changes. Each `Watch` names an outpoint and
+says whether the wallet trusts it while pending. Repeat an outpoint,
+even with a different trust flag, and the call returns `None`. The
+unspent total must also fit Bitcoin's money range.
+
+`outputs()` preserves watch order and reports the selected spender.
+It omits missing outputs and losing branches. `unspent()` excludes
+every selected spend, including spends outside the watch list. After
+a block disconnects, a spend that returns to the mempool still consumes
+its input. Call `contains_tx` to check which transactions won.
+
+`balance()` separates mature confirmed outputs, immature coinbases,
+trusted pending outputs and untrusted pending outputs. A coinbase
+enters the confirmed balance at 100 confirmations, when the next
+block can spend it. `trusted_spendable()` adds confirmed and trusted
+pending amounts. Check scripts and timelocks before spending.
+See the [selection rules and limits](docs/bdk-chain.md#watched-outputs).
+
 ## Proof limits
 
 The test runner uses Rattle's standard library. Upstream excludes parts of

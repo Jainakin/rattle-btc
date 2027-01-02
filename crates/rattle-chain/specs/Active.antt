@@ -1,0 +1,117 @@
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌
+from Rattle.rattle_bitcoin.specs.Outpoint use encode
+from Rattle.rattle_bitcoin.specs.Transaction use TxIn
+from Rattle.rattle_bitcoin.types use identifiers-Txid as Txid, outpoint-OutPoint as OutPoint
+use Rattle.rattle_chain.specs.Graph as graph
+use Rattle.rattle_chain.specs.Priority as priority
+from Rattle.rattle_chain.types use LocalChain, Position, TxGraph
+from native.Bool use ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, false, true, not, ◌&&◌, ◌||◌
+from std.List use List, [], foldl, ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from Rattle.std.specs.Collections.BTree use is_some
+from std.Path use ap, refl, ◌≡◌
+
+abbrev pub Positions : Type 0
+Positions = List Position
+
+-- The order of observations is absent from this interface. Ranking uses
+-- the metadata sets, while traversal needs only keyed lookups.
+pub record Source : Type 0 where
+    pub bodies : graph.Bodies
+    pub spends : graph.Edges
+    pub direct : Txid → Option ℕ
+    pub roots : Positions
+    pub count : ℕ
+
+abbrev pub source : TxGraph → LocalChain → Source
+source g c = record {
+    bodies = graph.bodies g.entries; spends = graph.spenders g.spends;
+    direct = priority.confirmed g c; roots = priority.ordered g c; count = length g.entries;
+}
+
+abbrev pub find : Positions → Txid → Option Position
+find [] _ = none
+find (p ∷ rest) id = cond (graph.same_id p.id id) (some p) (find rest id)
+
+abbrev pub spender : Positions → List Txid → Option Txid
+spender _ [] = none
+spender selected (id ∷ rest) = cond (is_some (find selected id)) (some id) (spender selected rest)
+
+abbrev pub has : Positions → Positions → Txid → Bool
+has fixed pending id = is_some (find fixed id) || is_some (find pending id)
+
+abbrev pub rival : Positions → Positions → Txid → List Txid → Bool
+rival _ _ _ [] = false
+rival fixed pending own (id ∷ rest) =
+    (not (graph.same_id own id) && has fixed pending id) || rival fixed pending own rest
+
+abbrev pub inherited : Source → Option ℕ → Txid → Position
+inherited s height id = record { id = id; height = elim (s.direct id) [
+    | none ↦ height
+    | some h ↦ some h
+] }
+
+abbrev pub parent : Source → Positions → Option ℕ → Positions → Txid → Positions
+parent s fixed height pending id =
+    cond (has fixed pending id || not (is_some (s.bodies id.bytes))) pending
+        (pending ++ [ inherited s height id ])
+
+abbrev pub extend : Source → Positions → Option ℕ → Txid → Positions → List TxIn → Option Positions
+extend _ _ _ _ pending [] = some pending
+extend s fixed height own pending (input ∷ rest) =
+    let point = input.previous_output in
+    cond (graph.skip point) (extend s fixed height own pending rest)
+      (cond (rival fixed pending own (s.spends (encode point))) none
+        (extend s fixed height own (parent s fixed height pending point.txid) rest))
+
+-- Each known body is queued at most once. Process the frontier until
+-- it is empty, with a hard upper bound of one visit per stored body.
+abbrev pub visit : Source → Positions → Option ℕ → Positions → ℕ → Option Positions
+visit s fixed height pending i = elim (get_elem? pending i) [
+  | none ↦ none
+  | some p ↦ elim (s.bodies p.id.bytes) [
+      | none ↦ none
+      | some tx ↦ extend s fixed height p.id pending tx.inputs
+    ]
+]
+
+unfoldable pub scan : ℕ → Source → Positions → Option ℕ → ℕ → Positions → Option Positions
+scan zero _ _ _ i pending = cond (ltb i (length pending)) none (some pending)
+scan (suc n) s fixed height i pending = cond (ltb i (length pending))
+    (elim (visit s fixed height pending i) [
+      | none ↦ none
+      | some next ↦ scan n s fixed height (i + 1) next
+    ]) (some pending)
+
+abbrev pub accept : Source → Positions → Position → Positions
+accept s fixed root = cond (is_some (find fixed root.id)) fixed
+    (elim (scan s.count s fixed root.height 0 [ root ]) [
+      | none ↦ fixed
+      | some pending ↦ fixed ++ pending
+    ])
+
+abbrev pub select : Source → Positions
+select s = foldl (accept s) [] s.roots
+
+pub same_source : (x y : TxGraph) (c d : LocalChain)
+    → graph.bodies x.entries ≡ graph.bodies y.entries
+    → graph.spenders x.spends ≡ graph.spenders y.spends
+    → length x.entries ≡ length y.entries → x.anchors ≡ y.anchors
+    → x.times ≡ y.times → c.points ≡ d.points
+    → source x c ≡ source y d
+same_source x y c d bodies spends count anchors times points =
+    let direct : priority.confirmed x c ≡ priority.confirmed y d =
+        λ i id. priority.same_confirmation x y c d id anchors points i in
+    let roots = priority.same_order x y c d bodies anchors times points in
+    grind_qf only (bodies, spends, count, direct, roots)
+
+pub equivalent_order : (x y : TxGraph) (c d : LocalChain)
+    → graph.bodies x.entries ≡ graph.bodies y.entries
+    → graph.spenders x.spends ≡ graph.spenders y.spends
+    → length x.entries ≡ length y.entries → x.anchors ≡ y.anchors
+    → x.times ≡ y.times → c.points ≡ d.points
+    → select (source x c) ≡ select (source y d)
+equivalent_order x y c d bodies spends count anchors times points =
+    ap select (same_source x y c d bodies spends count anchors times points)

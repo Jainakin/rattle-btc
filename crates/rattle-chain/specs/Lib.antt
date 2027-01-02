@@ -5,3 +5,7 @@ pub mod Order
 pub mod Observations
 pub mod Variants
 pub mod Graph
+pub mod Balance
+pub mod Priority
+pub mod Active
+pub mod Utxo

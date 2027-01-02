@@ -1,0 +1,11 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Balance {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Balance as model
+from std.Path use ◌≡◌
+
+abbrev pub balance-balance : given.balance-balance-given
+balance-balance = record {
+    loop-row = λ now. model.collect now.funds now.row-iterator ≡ model.balance now.outputs.now;
+}

@@ -1,0 +1,45 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Active {𝓁} ⦃this_target : ThisTarget⦄ where
+
+use Rattle.rattle_chain.crate.given {𝓁} as given
+use Rattle.rattle_chain.specs.Active as model
+from std.List use [], foldl, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub active-find : given.active-find-given
+active-find = record {
+    loop-p = λ now. model.find now.p-iterator now.id ≡ model.find now.positions.now now.id;
+}
+
+abbrev pub active-spender : given.active-spender-given
+active-spender = record {
+    loop-id = λ now. model.spender now.selected.now now.id-iterator
+        ≡ model.spender now.selected.now now.ids.now;
+}
+
+abbrev pub active-rival : given.active-rival-given
+active-rival = record {
+    loop-other = λ now. model.rival now.fixed.now now.pending.now now.own now.other-iterator
+        ≡ model.rival now.fixed.now now.pending.now now.own now.ids.now;
+}
+
+abbrev pub active-extend : given.active-extend-given
+active-extend = record {
+    loop-input = λ now. let step = model.extend (model.source now.g.now now.c.now)
+        now.fixed.now now.height now.own in
+        step now.pending now.input-iterator ≡ step now.args.pending now.inputs.now;
+}
+
+abbrev pub active-scan : given.active-scan-given
+active-scan = record {
+    loop-left = λ now. let s = model.source now.g.now now.c.now in
+        model.scan now.left s now.fixed.now now.root.height now.i now.pending
+        ≡ model.scan now.args.count s now.fixed.now now.root.height 0 [ now.root ];
+    loop-left-measure = λ now. now.left;
+}
+
+abbrev pub active-select : given.active-select-given
+active-select = record {
+    loop-root = λ now. let s = model.source now.g.now now.c.now in
+        foldl (model.accept s) now.fixed now.root-iterator ≡ model.select s;
+}

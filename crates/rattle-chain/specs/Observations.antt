@@ -32,7 +32,7 @@ mod _ {A : Type 0} where
 
   -- Structural insertion has no accumulator, so the two update orders
   -- can be compared at the first affected key.
-  abbrev put : (A → A → Ordering) → (A → A → A) → A → List A → List A
+  abbrev pub put : (A → A → Ordering) → (A → A → A) → A → List A → List A
   put _ _ x [] = [ x ]
   put cmp join x (h ∷ t) = elim (cmp x h) [
     | Less ↦ x ∷ h ∷ t
@@ -53,7 +53,7 @@ mod _ {A : Type 0} {cmp : A → A → Ordering} {join : A → A → A} where
   copied _ out [] = sym (append-nil out)
   copied x out (h ∷ t) = copied x (out ++ [ h ]) t ∙ append_assoc out [ h ] t
 
-  placed : (x : A) (out xs : List A) → scan cmp join x true out xs ≡ out ++ put cmp join x xs
+  pub placed : (x : A) (out xs : List A) → scan cmp join x true out xs ≡ out ++ put cmp join x xs
   placed _ _ [] = refl
   placed x out (h ∷ t) =
       let before = copied x ((out ++ [ x ]) ++ [ h ]) t

@@ -1,0 +1,108 @@
+use crate::{BlockId, Category, Confirmation, LocalChain, TxGraph, Watch};
+use rattle_bitcoin::{
+    AbsoluteLockTime, Amount, BlockHash, OutPoint, Sequence, Transaction, TxIn, TxOut, Txid, Version,
+};
+
+fn block(height: u32, tag: u8) -> BlockId {
+    BlockId { height, hash: BlockHash::from_internal([tag; 32]) }
+}
+
+fn payment(prev: OutPoint, value: Amount, tag: u32) -> Transaction {
+    Transaction {
+        version: Version::from_consensus(2),
+        inputs: Vec::from([TxIn {
+            previous_output: prev, script_sig: Vec::from([1, 1]),
+            sequence: Sequence::from_consensus(u32::MAX), witness: Vec::new(),
+        }]),
+        outputs: Vec::from([TxOut {
+            value,
+            script_pubkey: Vec::from([0x51]),
+        }]),
+        lock_time: AbsoluteLockTime::from_consensus(tag),
+    }
+}
+
+#[test]
+fn unknown_output_and_repeated_wallet_keys() -> u8 {
+    let graph = TxGraph::new();
+    let chain = LocalChain::from_genesis_hash(block(0, 0).hash);
+    let key = Watch { outpoint: OutPoint::new(Txid::from_internal([1; 32]), 1), trusted: true };
+    let Some(set) = graph.track(&chain, &[key]) else { return 1; };
+    if !set.outputs().is_empty() || !set.unspent().is_empty() { return 2; }
+    if graph.track(&chain, &[key, Watch { outpoint: key.outpoint, trusted: false }]).is_some() {
+        return 3;
+    }
+    0
+}
+
+#[test]
+fn mature_coinbase_and_pending_spender() -> u8 {
+    let root = block(0, 0);
+    let mined = block(1, 1);
+    let chain = LocalChain::from_genesis_hash(root.hash);
+    let Some(at_99) = chain.apply_update(&[root, mined, block(99, 99)]) else { return 1; };
+    let Some(at_100) = at_99.apply_update(&[block(99, 99), block(100, 100)]) else { return 2; };
+    let mut graph = TxGraph::new();
+    let null = OutPoint::new(Txid::from_internal([0; 32]), u32::MAX);
+    let reward = payment(null, Amount::from_sat(50).unwrap(), 0);
+    let Some(id) = graph.insert_tx(reward) else { return 3; };
+    graph.insert_anchor(id, Confirmation { block: mined, time: 0 });
+    let coin = Watch { outpoint: OutPoint::new(id, 0), trusted: false };
+    let Some(young) = graph.track(&at_99, &[coin]) else { return 4; };
+    if young.balance().immature.to_sat() != 50 { return 5; }
+    let Some(mature) = graph.track(&at_100, &[coin]) else { return 6; };
+    if mature.balance().confirmed.to_sat() != 50 { return 7; }
+    let spend_tx = payment(coin.outpoint, Amount::from_sat(48).unwrap(), 1);
+    let Some(spend) = graph.insert_tx(spend_tx) else { return 8; };
+    graph.insert_seen_at(spend, 0);
+    let change = Watch { outpoint: OutPoint::new(spend, 0), trusted: true };
+    let Some(view) = graph.track(&at_100, &[coin, change]) else { return 9; };
+    let Some(first) = view.outputs().first() else { return 10; };
+    if first.spent_by != Some(spend) || view.balance().confirmed.to_sat() != 0 { return 11; }
+    let available = view.unspent();
+    let Some(last) = available.as_slice().first() else { return 12; };
+    if available.len() != 1 || last.outpoint != change.outpoint
+        || last.spent_by.is_some() || last.category != Category::TrustedPending
+        || view.balance().trusted_pending.to_sat() != 48
+    {
+        return 13;
+    }
+    0
+}
+
+#[test]
+fn branch_switch_restores_the_other_outpoint() -> u8 {
+    let initial = block(0, 1);
+    let base = LocalChain::from_genesis_hash(initial.hash);
+    let a = block(1, 2);
+    let b = block(1, 3);
+    let Some(left) = base.apply_update(&[initial, a]) else { return 1; };
+    let Some(right) = left.apply_update(&[initial, b]) else { return 2; };
+    let Some(back) = right.apply_update(&[initial, a]) else { return 3; };
+    let mut graph = TxGraph::new();
+    let outside = OutPoint::new(Txid::from_internal([8; 32]), 1);
+    let first_tx = payment(outside, Amount::from_sat(10).unwrap(), 1);
+    let Some(first) = graph.insert_tx(first_tx) else { return 4; };
+    let second_tx = payment(outside, Amount::from_sat(11).unwrap(), 2);
+    let Some(second) = graph.insert_tx(second_tx) else { return 5; };
+    graph.insert_anchor(first, Confirmation { block: a, time: 0 });
+    graph.insert_anchor(second, Confirmation { block: b, time: 1 });
+    let keys = [
+        Watch { outpoint: OutPoint::new(first, 0), trusted: false },
+        Watch { outpoint: OutPoint::new(second, 0), trusted: false },
+    ];
+    let Some(x) = graph.track(&left, &keys) else { return 6; };
+    let Some(y) = graph.track(&right, &keys) else { return 7; };
+    let Some(z) = graph.track(&back, &keys) else { return 8; };
+    if !x.contains_tx(first) || x.contains_tx(second)
+        || y.contains_tx(first) || !y.contains_tx(second)
+    {
+        return 9;
+    }
+    if x.balance().confirmed.to_sat() != 10 || y.balance().confirmed.to_sat() != 11
+        || x.balance() != z.balance() || x.outputs() != z.outputs()
+    {
+        return 10;
+    }
+    0
+}
