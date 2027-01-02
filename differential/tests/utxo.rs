@@ -167,6 +167,38 @@ fn coinbase_maturity_disconnect_and_spend() {
 }
 
 #[test]
+fn pending_spend_before_coinbase_anchor() {
+    let coinbase = tx(1, &[OutPoint::null()], &[40, 60]);
+    let spend = tx(2, &[point(&coinbase, 0)], &[39]);
+    let watched = [
+        (true, point(&spend, 0)),
+        (false, point(&coinbase, 1)),
+        (false, point(&coinbase, 0)),
+    ];
+    let tip = block(100, 1);
+    let mined = block(1, 1);
+    let mut s = Sequence::new();
+    s.update(&[genesis(), tip]);
+    s.observe(Tx(&coinbase));
+    s.observe(Tx(&spend));
+    s.observe(Seen(spend.compute_txid(), 1));
+
+    let check = |snapshot: &[u8], rows: u32, amounts: [u64; 4]| {
+        assert_eq!(snapshot[..4], rows.to_le_bytes());
+        let totals: Vec<_> = amounts.into_iter().flat_map(u64::to_le_bytes).collect();
+        assert_eq!(snapshot[snapshot.len() - 32..], totals);
+    };
+    s.snapshot(&watched);
+    check(&s.snapshots[0], 3, [0, 39, 60, 0]);
+
+    s.update(&[genesis(), mined, tip]);
+    s.observe(Anchor(coinbase.compute_txid(), mined));
+    s.snapshot(&watched);
+    check(&s.snapshots[1], 3, [0, 39, 0, 60]);
+    s.compare();
+}
+
+#[test]
 fn generated_conflicts_descendants_and_replacement_tips() {
     let parent = tx(1, &[external(0)], &[100, 200]);
     let first = point(&parent, 0);
